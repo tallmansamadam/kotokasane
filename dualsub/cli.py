@@ -194,6 +194,21 @@ def cmd_transcribe(args):
     print(f"Wrote {out}")
 
 
+def cmd_extract(args):
+    from .extract import extract, videos_in
+
+    vids = videos_in(args.videos)
+    if not vids:
+        sys.exit("no video files found")
+    langs = set(args.lang) if args.lang else None
+    total = 0
+    for v in vids:
+        print(v.name)
+        done = extract(v, args.out_dir, args.format or "", langs, args.overwrite, log=print)
+        total += sum(1 for d in done if d.path and not d.note.startswith("already"))
+    print(f"Extracted {total} subtitle file(s) from {len(vids)} video(s)")
+
+
 def cmd_dict(args):
     from . import dictionary
 
@@ -286,6 +301,14 @@ def main(argv=None):
     tr.add_argument("-o", "--output")
     tr.set_defaults(fn=cmd_transcribe)
 
+    ex = sub.add_parser("extract", help="save the subtitle tracks inside video files as .srt/.ass files")
+    ex.add_argument("videos", nargs="+", help="video files or folders")
+    ex.add_argument("--format", choices=["srt", "ass", "vtt"], help="convert (default: ASS stays ASS, rest SRT)")
+    ex.add_argument("--lang", action="append", help="only these languages, e.g. --lang ja --lang en")
+    ex.add_argument("--out-dir", help="write here instead of next to each video")
+    ex.add_argument("--overwrite", action="store_true")
+    ex.set_defaults(fn=cmd_extract)
+
     d = sub.add_parser("dict", help="Japanese dictionary (JMdict)")
     d.add_argument("action", choices=["download", "lookup"])
     d.add_argument("word", nargs="?")
@@ -297,6 +320,8 @@ def main(argv=None):
     for attr in ("video", "subtitle", "to", "target", "native", "file", "ja", "en", "output", "out_dir"):
         if isinstance(getattr(args, attr, None), str):
             setattr(args, attr, native_path(getattr(args, attr)))
+    if isinstance(getattr(args, "videos", None), list):
+        args.videos = [native_path(v) for v in args.videos]
     if sys.stdout.encoding and sys.stdout.encoding.lower() != "utf-8":
         try:
             sys.stdout.reconfigure(encoding="utf-8")

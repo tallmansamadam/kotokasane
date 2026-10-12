@@ -64,6 +64,8 @@ class Stream:
     title: str
     channels: int = 0
     default: bool = False
+    forced: bool = False
+    sdh: bool = False  # hearing impaired
 
 
 def probe(path) -> tuple[list[Stream], float]:
@@ -86,8 +88,10 @@ def probe(path) -> tuple[list[Stream], float]:
         tags = {k.lower(): v for k, v in (s.get("tags") or {}).items()}
         title = tags.get("title", "")
         lang = norm_lang(tags.get("language")) or _lang_from_title(title)
+        disp = s.get("disposition") or {}
         streams.append(Stream(s.get("index", 0), ti, kind, s.get("codec_name", ""), lang, title,
-                              int(s.get("channels") or 0), bool((s.get("disposition") or {}).get("default"))))
+                              int(s.get("channels") or 0), bool(disp.get("default")), bool(disp.get("forced")),
+                              bool(disp.get("hearing_impaired"))))
     duration = float((data.get("format") or {}).get("duration") or 0)
     return streams, duration
 
@@ -101,12 +105,20 @@ def _lang_from_title(title: str) -> str:
     return ""
 
 
-def extract_subtitle(path, stream: Stream) -> bytes | None:
-    """Extract an embedded text subtitle stream (ASS kept as ASS, everything else as SRT)."""
+IMAGE_SUB_CODECS = {"hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "xsub", "dvb_teletext"}
+
+
+def native_sub_format(stream: Stream) -> str:
+    return "ass" if stream.codec in ("ass", "ssa") else ("vtt" if stream.codec == "webvtt" else "srt")
+
+
+def extract_subtitle(path, stream: Stream, fmt: str = "") -> bytes | None:
+    """Extract an embedded text subtitle stream. `fmt` ("srt", "ass", "vtt") converts; by default
+    ASS stays ASS (keeps styling and sign positions) and everything else becomes SRT."""
     exe = ffmpeg_path()
     if not exe or stream.codec not in TEXT_SUB_CODECS:
         return None
-    fmt = "ass" if stream.codec in ("ass", "ssa") else "srt"
+    fmt = {"vtt": "webvtt"}.get(fmt, fmt) or ("ass" if stream.codec in ("ass", "ssa") else "srt")
     r = _run([exe, "-v", "error", "-i", str(path), "-map", f"0:s:{stream.type_index}", "-f", fmt, "-"])
     return r.stdout if r.returncode == 0 and r.stdout else None
 
