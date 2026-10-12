@@ -19,6 +19,8 @@ python -m dualsub                     # opens the app
 | **Study player** | VLC-powered video with clickable Japanese subtitles: furigana, JMdict lookups, known/learning word colours, hide-until-hover English, line-by-line navigation, auto-pause, flashcards with audio + screenshot, and **Scene Gate** |
 | **VLC extension** | `python -m dualsub install-vlc`, restart VLC, then *View → DualSub*. Builds and loads the dual `.ass` for whatever's playing; "Open in Study Player" continues at the same time |
 | **Browser extension** | `chrome://extensions` → Developer mode → *Load unpacked* → the `browser` folder. Overlays both languages on any HTML5 video, captures the site's own subtitle files, and (with the app running) adds furigana, lookups and flashcards |
+| **Extract** | `python -m dualsub extract <video or folder>` saves the subtitle tracks inside videos as `<video>.<lang>.srt/.ass` next to them (language detected from the text; picture-based Blu-ray/DVD tracks are reported) |
+| **Export** | `python -m dualsub export <video>` writes `<video>.dual-hardsub.mp4` (both languages burned in, GPU-encoded, plays anywhere) and `<video>.dual.mkv` (original video/audio untouched + Japanese SRT, English SRT and a combined track). Also on the app's Subtitles tab |
 | **CLI** | `build`, `transcribe`, `sync`, `merge`, `translate`, `handoff`, `search`, `serve`: see `python -m dualsub -h` |
 
 ## Where subtitles come from (best first)

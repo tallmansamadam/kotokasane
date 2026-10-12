@@ -209,6 +209,29 @@ def cmd_extract(args):
     print(f"Extracted {total} subtitle file(s) from {len(vids)} video(s)")
 
 
+def cmd_export(args):
+    from .export import export
+    from .pipeline import build
+
+    s = _settings(args)
+    r = build(args.video, s, log=lambda m: print(m, flush=True))
+    tl, nl = s["target_lang"], s["native_lang"]
+    if not r.tracks:
+        sys.exit("no subtitles to export")
+    last = [-1]
+
+    def progress(f):
+        pct = int(f * 100)
+        if pct >= last[0] + 5:
+            last[0] = pct
+            print(f"  {pct}%", flush=True)
+
+    out = export(args.video, r.tracks.get(tl), r.tracks.get(nl), s, args.out_dir, not args.no_hardsub,
+                 not args.no_softsub, log=lambda m: print(m, flush=True), progress=progress, prefer_gpu=not args.cpu)
+    for kind, path in out.items():
+        print(f"{kind}: {path}")
+
+
 def cmd_dict(args):
     from . import dictionary
 
@@ -308,6 +331,15 @@ def main(argv=None):
     ex.add_argument("--out-dir", help="write here instead of next to each video")
     ex.add_argument("--overwrite", action="store_true")
     ex.set_defaults(fn=cmd_extract)
+
+    xp = sub.add_parser("export", help="burn both languages into a copy of the video, and/or make an mkv "
+                                       "carrying both subtitle tracks")
+    xp.add_argument("video")
+    xp.add_argument("--no-hardsub", action="store_true", help="skip the burned-in .mp4")
+    xp.add_argument("--no-softsub", action="store_true", help="skip the dual-track .mkv")
+    xp.add_argument("--cpu", action="store_true", help="encode with x264 instead of the GPU")
+    xp.add_argument("--out-dir", help="write here instead of next to the video")
+    xp.set_defaults(fn=cmd_export)
 
     d = sub.add_parser("dict", help="Japanese dictionary (JMdict)")
     d.add_argument("action", choices=["download", "lookup"])

@@ -36,7 +36,9 @@ def _ass_text(text: str) -> str:
     return text.replace("{", "｛").replace("}", "｝").replace("\n", "\\N")
 
 
-def write_ass(target: Track | None, native: Track | None, settings: Settings) -> str:
+def write_ass(target: Track | None, native: Track | None, settings: Settings, aspect: float = 16 / 9) -> str:
+    """`aspect`: the video's width/height. PlayRes must match it or libass stretches glyphs
+    sideways on 4:3 video when the subtitles are burned in."""
     split = settings["layout"] == "split"
     ja_font, en_font = settings["ja_font"], settings["en_font"]
     ja_size, en_size = int(settings["ja_size"]), int(settings["en_size"])
@@ -52,7 +54,7 @@ def write_ass(target: Track | None, native: Track | None, settings: Settings) ->
 
     lines = [
         "[Script Info]", "; written by dualsub - target language uses the TL styles, native the NL styles",
-        "ScriptType: v4.00+", "PlayResX: 1920", "PlayResY: 1080", "WrapStyle: 0",
+        "ScriptType: v4.00+", f"PlayResX: {round(1080 * aspect)}", "PlayResY: 1080", "WrapStyle: 0",
         "ScaledBorderAndShadow: yes", "YCbCr Matrix: None", "",
         "[V4+ Styles]", fmt,
         style("TL", ja_font, ja_size, WHITE, 2, ja_margin, bold=-1),

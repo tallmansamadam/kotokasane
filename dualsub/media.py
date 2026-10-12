@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import os
 import shutil
 import struct
@@ -66,6 +67,9 @@ class Stream:
     default: bool = False
     forced: bool = False
     sdh: bool = False  # hearing impaired
+    width: int = 0
+    height: int = 0
+    aspect: float = 0.0  # display aspect ratio (video)
 
 
 def probe(path) -> tuple[list[Stream], float]:
@@ -89,9 +93,15 @@ def probe(path) -> tuple[list[Stream], float]:
         title = tags.get("title", "")
         lang = norm_lang(tags.get("language")) or _lang_from_title(title)
         disp = s.get("disposition") or {}
+        w, h = int(s.get("width") or 0), int(s.get("height") or 0)
+        aspect = w / h if w and h else 0.0
+        dar = s.get("display_aspect_ratio") or ""
+        if re.fullmatch(r"\d+:\d+", dar) and not dar.startswith("0"):
+            a, b = map(int, dar.split(":"))
+            aspect = a / b if b else aspect
         streams.append(Stream(s.get("index", 0), ti, kind, s.get("codec_name", ""), lang, title,
                               int(s.get("channels") or 0), bool(disp.get("default")), bool(disp.get("forced")),
-                              bool(disp.get("hearing_impaired"))))
+                              bool(disp.get("hearing_impaired")), w, h, aspect))
     duration = float((data.get("format") or {}).get("duration") or 0)
     return streams, duration
 

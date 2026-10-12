@@ -222,6 +222,14 @@ class BuilderTab(ttk.Frame):
         self.progress = ttk.Progressbar(btns, mode="indeterminate", length=180)
         self.progress.pack(side="left", padx=12)
 
+        more = ttk.Frame(self)
+        more.grid(row=r, column=0, columnspan=3, sticky="w", pady=(0, 8))
+        r += 1
+        ttk.Button(more, text="Extract subtitles inside video", command=self.extract_embedded).pack(side="left")
+        ttk.Button(more, text="Export: burned-in .mp4 + dual-track .mkv",
+                   command=lambda: self.export_video(True, True)).pack(side="left", padx=6)
+        ttk.Button(more, text="Dual-track .mkv only", command=lambda: self.export_video(False, True)).pack(side="left")
+
         self.summary = ttk.Label(self, text="", justify="left", font=("Segoe UI", 10))
         self.summary.grid(row=r, column=0, columnspan=3, sticky="w")
         r += 1
@@ -334,6 +342,77 @@ class BuilderTab(ttk.Frame):
     def show_file(self):
         if self.result and self.result.output:
             subprocess.Popen(["explorer", "/select,", self.result.output])
+
+    def _background(self, label, work, determinate=False):
+        """Run work(log, progress) on a thread with the progress bar and log wired up."""
+        if self.busy:
+            return
+        self.busy = True
+        self.build_btn.state(["disabled"])
+        self.log.delete("1.0", "end")
+        if determinate:
+            self.progress.configure(mode="determinate", maximum=100, value=0)
+        else:
+            self.progress.configure(mode="indeterminate")
+            self.progress.start(12)
+
+        def progress(f):
+            self.app.call(lambda: self.progress.configure(value=f * 100))
+            self.app.status(f"{label}… {int(f * 100)}%")
+
+        def run():
+            try:
+                work(self.write, progress)
+            except Exception as e:  # show, don't crash
+                self.write(f"Failed: {e}")
+            finally:
+                def done():
+                    self.busy = False
+                    self.build_btn.state(["!disabled"])
+                    self.progress.stop()
+                    self.progress.configure(mode="indeterminate", value=0)
+                    self.app.status(f"{label}: finished")
+
+                self.app.call(done)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def extract_embedded(self):
+        video = self.video_var.get().strip()
+        if not video or not Path(video).exists():
+            messagebox.showwarning("DualSub", "Choose a video file first.")
+            return
+        from .extract import extract
+
+        def work(log, progress):
+            log(Path(video).name)
+            done = extract(video, log=log)
+            saved = [d for d in done if d.path]
+            log(f"{len(saved)} file(s) next to the video." if saved else "Nothing to extract.")
+
+        self._background("Extracting subtitles", work)
+
+    def export_video(self, do_hardsub: bool, do_softsub: bool):
+        video = self.video_var.get().strip()
+        if not video or not Path(video).exists():
+            messagebox.showwarning("DualSub", "Choose a video file first.")
+            return
+        from .export import export
+
+        s = self.app.settings
+
+        def work(log, progress):
+            res = self.result if self.result and self.result.video == video else pipeline.build(video, s, log=log)
+            tl, nl = s["target_lang"], s["native_lang"]
+            if not res.tracks:
+                log("No subtitles to export. Build them first.")
+                return
+            out = export(video, res.tracks.get(tl), res.tracks.get(nl), s, do_hardsub=do_hardsub,
+                         do_softsub=do_softsub, log=log, progress=progress)
+            for kind, path in out.items():
+                log(f"{'Burned-in video' if kind == 'hardsub' else 'Dual-track mkv'}: {path}")
+
+        self._background("Exporting", work, determinate=True)
 
     def _refresh_handoffs(self):
         import json
