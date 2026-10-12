@@ -1,0 +1,78 @@
+#dualsub-overlay {
+  position: fixed;
+  z-index: 2147483646;
+  pointer-events: none;
+  text-align: center;
+  font-family: "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", "Meiryo", sans-serif;
+  line-height: 1.35;
+}
+#dualsub-overlay .ds-tl, #dualsub-overlay .ds-nl { pointer-events: auto; display: inline-block; max-width: 92%; }
+#dualsub-overlay .ds-tl { display: block; }
+#dualsub-overlay .ds-line {
+  display: inline-block;
+  margin: 0.05em auto;
+  padding: 0.05em 0.35em;
+  color: #fff;
+  font-weight: 700;
+  background: rgba(0, 0, 0, 0.55);
+  border-radius: 0.2em;
+  text-shadow: 0 0 3px #000, 0 0 2px #000;
+  user-select: text;
+}
+#dualsub-overlay .ds-line.ds-mt { color: #a6d9ff; }
+#dualsub-overlay .ds-line.ds-mt::before { content: "MT "; font-size: 0.45em; vertical-align: middle; opacity: 0.8; }
+#dualsub-overlay rt { font-size: 0.5em; font-weight: 500; color: #ddd; }
+#dualsub-overlay .ds-word { cursor: pointer; border-radius: 0.15em; }
+#dualsub-overlay .ds-word:hover { background: rgba(255, 255, 255, 0.18); }
+#dualsub-overlay .ds-new { border-bottom: 2px dotted #5fd3c6; }
+#dualsub-overlay .ds-learning { border-bottom: 2px solid #ffb454; }
+#dualsub-overlay .ds-nl {
+  display: inline-block;
+  margin-top: 0.15em;
+  padding: 0.05em 0.4em;
+  font-size: 0.66em;
+  color: #e4e4e4;
+  background: rgba(0, 0, 0, 0.5);
+  border-radius: 0.2em;
+  white-space: pre-line;
+  font-family: "Segoe UI", Arial, sans-serif;
+}
+#dualsub-overlay .ds-nl:empty { display: none; }
+#dualsub-overlay .ds-nl.ds-mt { color: #ffe49f; font-style: italic; }
+#dualsub-overlay .ds-nl.ds-hidden { display: none; }
+#dualsub-overlay .ds-nl.ds-hoveronly:not(.ds-reveal) { color: transparent; background: rgba(60, 60, 70, 0.7); }
+.ds-popup {
+  position: fixed;
+  z-index: 2147483647;
+  width: 380px;
+  max-height: 60vh;
+  overflow: auto;
+  background: #fdfdfd;
+  color: #222;
+  border: 1px solid #bbb;
+  border-radius: 6px;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35);
+  padding: 10px 12px;
+  font: 13px/1.4 "Segoe UI", "Yu Gothic UI", sans-serif;
+  text-align: left;
+}
+.ds-popup .ds-h { font-size: 20px; margin-bottom: 4px; }
+.ds-popup .ds-alt { margin-top: 6px; font-weight: 700; }
+.ds-popup .ds-s i { color: #888; }
+.ds-popup .ds-btns { margin-top: 8px; display: flex; gap: 4px; }
+.ds-popup button { font: 12px "Segoe UI", sans-serif; padding: 3px 8px; cursor: pointer; }
+#dualsub-toast {
+  position: fixed;
+  z-index: 2147483647;
+  top: 16px;
+  right: 16px;
+  padding: 6px 12px;
+  border-radius: 4px;
+  background: rgba(20, 20, 28, 0.88);
+  color: #fff;
+  font: 13px "Segoe UI", sans-serif;
+  opacity: 0;
+  transition: opacity 0.2s;
+  pointer-events: none;
+}
+#dualsub-toast.ds-on { opacity: 1; }

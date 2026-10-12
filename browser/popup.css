@@ -1,0 +1,14 @@
+body { width: 340px; margin: 0; padding: 10px 12px; font: 13px "Segoe UI", sans-serif; color: #222; }
+header { font-size: 15px; margin-bottom: 8px; display: flex; justify-content: space-between; }
+.pill { font-size: 11px; padding: 1px 8px; border-radius: 9px; background: #eee; }
+.pill.ok { background: #d8f3dc; color: #1b5e20; }
+.pill.off { background: #fde2e1; color: #9b1c1c; }
+label { display: block; margin: 5px 0; }
+select { max-width: 230px; }
+.row { display: flex; gap: 4px; align-items: center; margin: 6px 0; }
+.row input { flex: 1; min-width: 0; }
+fieldset { border: 1px solid #ddd; border-radius: 4px; margin: 8px 0; padding: 4px 8px; }
+.note { color: #666; font-size: 11px; margin: 4px 0; }
+.offsets span { min-width: 34px; text-align: center; display: inline-block; }
+kbd { font-size: 10px; color: #777; border: 1px solid #ccc; border-radius: 3px; padding: 0 3px; }
+button { cursor: pointer; }

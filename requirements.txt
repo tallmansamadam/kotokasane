@@ -1,0 +1,10 @@
+numpy
+requests
+python-vlc
+janome
+pillow
+charset-normalizer
+# optional
+anthropic
+faster-whisper
+pytest

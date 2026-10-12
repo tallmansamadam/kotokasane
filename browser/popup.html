@@ -1,0 +1,43 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header><b>DualSub</b> <span id="server" class="pill">…</span></header>
+  <div id="novideo" class="note" hidden>No video found on this page yet. Start playing it, then reopen.</div>
+  <section id="main" hidden>
+    <label>Japanese <select id="tl"></select></label>
+    <label>English <select id="nl"></select></label>
+    <div class="row">
+      <button id="loadTl">Load JP file…</button>
+      <button id="loadNl">Load EN file…</button>
+      <input type="file" id="file" accept=".srt,.ass,.ssa,.vtt,.ttml,.xml" hidden>
+    </div>
+    <fieldset>
+      <legend>Find subtitles (DualSub app)</legend>
+      <div class="row">
+        <input id="title" placeholder="Title">
+        <input id="episode" placeholder="Ep" size="3">
+        <button id="find">Find</button>
+      </div>
+      <div id="findStatus" class="note"></div>
+    </fieldset>
+    <div class="row offsets">
+      JP <button data-o="tl:-100">−</button><span id="otl">0</span><button data-o="tl:100">+</button>
+      EN <button data-o="nl:-100">−</button><span id="onl">0</span><button data-o="nl:100">+</button> ms
+    </div>
+    <label><input type="checkbox" id="show"> Show subtitles <kbd>Alt+J</kbd></label>
+    <label><input type="checkbox" id="furigana"> Furigana (needs the app) <kbd>Alt+F</kbd></label>
+    <label><input type="checkbox" id="pauseOnHover"> Pause while hovering subtitles</label>
+    <label><input type="checkbox" id="autoPause"> Pause after each line <kbd>Alt+P</kbd></label>
+    <label><input type="checkbox" id="hideSite"> Hide the site's own subtitles</label>
+    <label>English line
+      <select id="nativeMode"><option value="show">always</option><option value="hover">on hover</option><option value="hide">hidden</option></select>
+      <kbd>Alt+E</kbd></label>
+    <div class="note">Alt+, / Alt+. previous/next line · Alt+R replay · Alt+[ ] shift JP · Alt+Shift+[ ] shift EN</div>
+  </section>
+  <script src="popup.js"></script>
+</body>
+</html>

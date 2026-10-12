@@ -1,0 +1,312 @@
+"""Command line: `python -m dualsub <command>` (or `dualsub <command>` once installed)."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from . import dual, handoff, subs, timing
+from .config import Settings, VERSION
+
+
+def _settings(args) -> Settings:
+    s = Settings()
+    if getattr(args, "sync", None):
+        s["sync"] = args.sync
+    if getattr(args, "translator", None):
+        s["translators"] = [args.translator]
+    if getattr(args, "asr", None):
+        s["asr"] = args.asr
+    return s
+
+
+def cmd_build(args):
+    from .pipeline import build
+    from .providers import Query
+
+    s = _settings(args)
+    extra = {}
+    if args.ja:
+        extra[s["target_lang"]] = args.ja
+    if args.en:
+        extra[s["native_lang"]] = args.en
+    query = None
+    if args.title or args.episode is not None:
+        query = Query.from_video(args.video, (s["target_lang"], s["native_lang"]))
+        query.title = args.title or query.title
+        query.episode = args.episode if args.episode is not None else query.episode
+    log = (lambda m: None) if args.json else (lambda m: print(m, flush=True))
+    r = build(args.video, s, force=args.force or bool(extra) or query is not None, log=log,
+              online=not args.offline, extra_files=extra, query=query, out_dir=args.out_dir)
+    if args.json:
+        print(json.dumps({"output": r.output, "sync": r.sync, "pending": r.pending, "log": r.log}, ensure_ascii=False))
+    elif r.pending:
+        print("\nPending manual translations:")
+        for p in r.pending:
+            print(" ", p)
+            print("   ", handoff.instructions(Path(p)).replace("\n", "\n    "))
+
+
+def cmd_merge(args):
+    s = _settings(args)
+    ja = subs.load(args.target) if args.target else None
+    en = subs.load(args.native) if args.native else None
+    out = Path(args.output)
+    if out.suffix.lower() == ".srt":
+        out.write_text(dual.write_merged_srt(ja, en, s), "utf-8")
+    elif out.suffix.lower() == ".vtt":
+        out.write_text(dual.write_merged_srt(ja, en, s, vtt=True), "utf-8")
+    else:
+        out.write_text(dual.write_ass(ja, en, s), "utf-8-sig")
+    print(f"Wrote {out}")
+
+
+def cmd_sync(args):
+    from . import media
+    import numpy as np
+
+    track = subs.load(args.subtitle)
+    ref_path = Path(args.to)
+    if ref_path.suffix.lower() in (".srt", ".ass", ".ssa", ".vtt"):
+        ref_track = subs.load(ref_path)
+        d = ref_track.dialogue()
+        ref = timing.activity(d, max(c.end for c in d) // timing.RES + 1)
+        onsets, lead = np.array(sorted(c.start for c in d)), 0
+    else:
+        streams, _ = media.probe(ref_path)
+        audio = media.load_audio(ref_path, media.pick_audio(streams, args.audio_lang))
+        if audio is None:
+            sys.exit("could not read audio from " + str(ref_path))
+        ref = timing.speech_signal(*audio)
+        onsets, lead = timing.speech_onsets(ref), 100
+    cues, res = timing.align(track.cues, ref, onsets=onsets, lead_ms=lead, piecewise=not args.no_split)
+    print(res.describe())
+    out = Path(args.output or Path(args.subtitle).with_suffix(".synced" + Path(args.subtitle).suffix))
+    if out.suffix.lower() == ".ass":
+        tmp = Settings()
+        out.write_text(dual.write_ass(subs.Track(cues, track.lang), None, tmp), "utf-8-sig")
+    else:
+        out.write_text(subs.write_vtt(cues) if out.suffix.lower() == ".vtt" else subs.write_srt(cues), "utf-8")
+    print(f"Wrote {out}")
+
+
+def cmd_translate(args):
+    from .translate import NeedsHandoff, translate_cues
+
+    s = _settings(args)
+    track = subs.load(args.subtitle)
+    src = args.source or track.lang or "en"
+    cues = [c for c in track.cues if c.kind != "sign"]
+    try:
+        out, used = translate_cues(cues, src, args.to, s, job_name=Path(args.subtitle).stem)
+    except NeedsHandoff as h:
+        print(handoff.instructions(h.job_path))
+        print(f"Job file: {h.job_path}")
+        return
+    dest = Path(args.output or Path(args.subtitle).with_name(f"{Path(args.subtitle).stem}.{args.to}.srt"))
+    dest.write_text(subs.write_srt(out), "utf-8")
+    print(f"Wrote {dest} ({len(out)} lines via {used})")
+
+
+def cmd_handoff(args):
+    if args.action == "export":
+        track = subs.load(args.file)
+        src = args.source or track.lang or "en"
+        cues = [c for c in track.cues if c.kind != "sign"]
+        job = handoff.export_job(cues, src, args.to, args.name or Path(args.file).stem)
+        print(handoff.instructions(job))
+        print(f"Job file: {job}")
+    elif args.action == "import":
+        cues, problems = handoff.import_job(Path(args.file))
+        for p in problems:
+            print("warning:", p)
+        dest = Path(args.output or Path(args.file).with_suffix(".timed.srt"))
+        dest.write_text(subs.write_srt(cues), "utf-8")
+        print(f"Wrote {dest} ({len(cues)} cues, timing taken from the job)")
+    else:
+        from .config import handoff_dir
+
+        for meta in sorted(handoff_dir().glob("*.job.json")):
+            info = json.loads(meta.read_text("utf-8"))
+            answer = meta.with_name(info["answer"])
+            state = "done" if answer.exists() else "waiting"
+            print(f"[{state}] {meta.name.replace('.job.json', '.srt')} -> {info['answer']} ({len(info['cues'])} lines)")
+
+
+def cmd_search(args):
+    from .providers import Query, anilist_lookup, build_providers
+
+    s = Settings()
+    q = Query.from_video(args.video, (s["target_lang"], s["native_lang"])) if args.video else Query()
+    if args.title:
+        q.title = args.title
+    if args.episode is not None:
+        q.episode = args.episode
+    q.anilist_id, q.aliases = anilist_lookup(q.title)
+    print(f"{q.title} ep {q.episode} aliases={q.aliases[:4]}")
+    for p in build_providers(s):
+        for c in p.search(q):
+            print(f"  {c.score:4.2f} {c.lang:3} {c.label()}")
+
+
+def cmd_serve(args):
+    from .server import serve
+
+    serve(port=args.port)
+
+
+def cmd_gui(args):
+    from .gui import main as gui_main
+
+    gui_main(args.video)
+
+
+def cmd_play(args):
+    from .gui import main as gui_main
+
+    gui_main(args.video, start_ms=int(args.time * 1000) if args.time else 0, tab="player")
+
+
+def cmd_install_vlc(args):
+    from .install import install_vlc
+
+    print(install_vlc())
+
+
+def cmd_transcribe(args):
+    from . import asr
+
+    if not asr.available():
+        sys.exit("speech recognition needs: pip install faster-whisper")
+    last = [-1]
+
+    def progress(f):
+        pct = int(f * 100)
+        if pct >= last[0] + 5:
+            last[0] = pct
+            print(f"  {pct}%", flush=True)
+
+    t = asr.transcribe(args.video, args.model, args.device, log=lambda m: print(m, flush=True), progress=progress)
+    out = Path(args.output or Path(args.video).with_suffix(".ja.srt"))
+    out.write_text(subs.write_srt(t.cues), "utf-8")
+    print(f"Wrote {out}")
+
+
+def cmd_dict(args):
+    from . import dictionary
+
+    if args.action == "download":
+        dictionary.download(progress=lambda m: print(m, flush=True))
+    elif args.action == "lookup":
+        d = dictionary.Dictionary()
+        for e in d.lookup(args.word):
+            print(e.headword, e.reading, "|", "; ".join(e.glosses()[:4]))
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog="dualsub", description="Dual Japanese/English subtitles for study")
+    p.add_argument("--version", action="version", version=VERSION)
+    sub = p.add_subparsers(dest="cmd")
+
+    b = sub.add_parser("build", help="find, sync and merge subtitles for a video")
+    b.add_argument("video")
+    b.add_argument("--ja", help="use this target-language subtitle file")
+    b.add_argument("--en", help="use this native-language subtitle file")
+    b.add_argument("--title")
+    b.add_argument("--episode", type=float)
+    b.add_argument("--sync", choices=["auto", "audio", "reference", "none"])
+    b.add_argument("--translator", choices=["claude", "deepl", "google", "manual"])
+    b.add_argument("--asr", choices=["fallback", "always", "off"],
+                   help="transcribe the Japanese audio: when no subs are found (default), always, or never")
+    b.add_argument("--offline", action="store_true", help="only local and embedded subtitles")
+    b.add_argument("--force", action="store_true", help="ignore the cache")
+    b.add_argument("--out-dir", help="write the .ass here instead of next to the video")
+    b.add_argument("--json", action="store_true")
+    b.set_defaults(fn=cmd_build)
+
+    m = sub.add_parser("merge", help="merge two subtitle files into one dual subtitle")
+    m.add_argument("target", help="Japanese subtitle")
+    m.add_argument("native", nargs="?", help="English subtitle")
+    m.add_argument("-o", "--output", required=True, help=".ass (recommended), .srt or .vtt")
+    m.set_defaults(fn=cmd_merge)
+
+    sy = sub.add_parser("sync", help="re-time a subtitle file to a video (audio) or reference subtitle")
+    sy.add_argument("subtitle")
+    sy.add_argument("--to", required=True, help="video file, or subtitle known to be in sync")
+    sy.add_argument("--audio-lang", default="ja")
+    sy.add_argument("--no-split", action="store_true", help="single offset only")
+    sy.add_argument("-o", "--output")
+    sy.set_defaults(fn=cmd_sync)
+
+    t = sub.add_parser("translate", help="translate a subtitle file, keeping its timing")
+    t.add_argument("subtitle")
+    t.add_argument("--to", required=True)
+    t.add_argument("--source")
+    t.add_argument("--translator", choices=["claude", "deepl", "google", "manual"])
+    t.add_argument("-o", "--output")
+    t.set_defaults(fn=cmd_translate)
+
+    h = sub.add_parser("handoff", help="translate through a Claude chat instead of an API")
+    h.add_argument("action", choices=["export", "import", "list"])
+    h.add_argument("file", nargs="?")
+    h.add_argument("--to", default="ja")
+    h.add_argument("--source")
+    h.add_argument("--name")
+    h.add_argument("-o", "--output")
+    h.set_defaults(fn=cmd_handoff)
+
+    se = sub.add_parser("search", help="list subtitle candidates")
+    se.add_argument("video", nargs="?")
+    se.add_argument("--title")
+    se.add_argument("--episode", type=float)
+    se.set_defaults(fn=cmd_search)
+
+    sv = sub.add_parser("serve", help="local companion server for VLC and the browser extension")
+    sv.add_argument("--port", type=int)
+    sv.set_defaults(fn=cmd_serve)
+
+    g = sub.add_parser("gui", help="open the app")
+    g.add_argument("video", nargs="?")
+    g.set_defaults(fn=cmd_gui)
+
+    pl = sub.add_parser("play", help="open a video in the study player")
+    pl.add_argument("video")
+    pl.add_argument("--time", type=float, help="start position in seconds")
+    pl.set_defaults(fn=cmd_play)
+
+    iv = sub.add_parser("install-vlc", help="install the VLC extension")
+    iv.set_defaults(fn=cmd_install_vlc)
+
+    tr = sub.add_parser("transcribe", help="make a Japanese .srt from the video's Japanese audio")
+    tr.add_argument("video")
+    tr.add_argument("--model", default="kotoba", help="kotoba (default), large-v3, medium, small")
+    tr.add_argument("--device", default="auto", choices=["auto", "cuda", "cpu"])
+    tr.add_argument("-o", "--output")
+    tr.set_defaults(fn=cmd_transcribe)
+
+    d = sub.add_parser("dict", help="Japanese dictionary (JMdict)")
+    d.add_argument("action", choices=["download", "lookup"])
+    d.add_argument("word", nargs="?")
+    d.set_defaults(fn=cmd_dict)
+
+    args = p.parse_args(argv)
+    from .media import native_path
+
+    for attr in ("video", "subtitle", "to", "target", "native", "file", "ja", "en", "output", "out_dir"):
+        if isinstance(getattr(args, attr, None), str):
+            setattr(args, attr, native_path(getattr(args, attr)))
+    if sys.stdout.encoding and sys.stdout.encoding.lower() != "utf-8":
+        try:
+            sys.stdout.reconfigure(encoding="utf-8")
+        except (AttributeError, ValueError):
+            pass
+    if not getattr(args, "fn", None):
+        cmd_gui(argparse.Namespace(video=None))
+        return
+    args.fn(args)
+
+
+if __name__ == "__main__":
+    main()
