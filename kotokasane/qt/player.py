@@ -1685,37 +1685,31 @@ _monitor_started = False
 
 
 def _start_stall_monitor():
-    """If the interface thread stops responding for >2 s, write its Python stack to logs/stalls.log."""
+    """If the interface thread stops responding for >3 s, dump every thread's Python stack to logs/stalls.log.
+
+    Uses faulthandler's C-level watchdog, re-armed by a heartbeat on the interface thread. (Reading another
+    thread's frames from Python with sys._current_frames() while it runs can crash the interpreter.)
+    """
     global _monitor_started
     if _monitor_started:
         return
     _monitor_started = True
-    import sys
+    import faulthandler
     import time
-    import traceback
 
-    main_id = threading.main_thread().ident
-    beat = {"t": time.monotonic()}
+    log = open(logs_dir() / "stalls.log", "a", encoding="utf-8")
+    log.write(f"--- session {time.strftime('%Y-%m-%d %H:%M:%S')}: stacks below mean the interface froze >3 s\n")
+    log.flush()
+
+    def beat():
+        faulthandler.cancel_dump_traceback_later()
+        faulthandler.dump_traceback_later(3.0, repeat=False, file=log)
+
     timer = QTimer()
-    timer.timeout.connect(lambda: beat.__setitem__("t", time.monotonic()))
-    timer.start(200)
-    _start_stall_monitor.timer = timer  # keep alive
-
-    def watch():
-        reported = False
-        while True:
-            time.sleep(0.5)
-            late = time.monotonic() - beat["t"]
-            if late > 2 and not reported:
-                frame = sys._current_frames().get(main_id)
-                stack = "".join(traceback.format_stack(frame)) if frame else "?"
-                with open(logs_dir() / "stalls.log", "a", encoding="utf-8") as f:
-                    f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} interface stalled {late:.1f}s; main thread:\n{stack}\n")
-                reported = True
-            elif late < 1:
-                reported = False
-
-    threading.Thread(target=watch, daemon=True).start()
+    timer.timeout.connect(beat)
+    timer.start(500)
+    beat()
+    _start_stall_monitor.state = (timer, log)  # keep alive
 
 
 def _esc(s: str) -> str:

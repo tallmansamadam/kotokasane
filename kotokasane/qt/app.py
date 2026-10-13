@@ -858,7 +858,22 @@ class SettingsPage(QWidget):
         QMessageBox.information(self, "VLC extension", install_vlc())
 
 
+def _crash_log():
+    """Native crashes (VLC, COM, Qt) leave no traceback under pythonw: write the Python stacks to logs/crash.log."""
+    import faulthandler
+    import time
+
+    from .player import logs_dir
+
+    f = open(logs_dir() / "crash.log", "a", encoding="utf-8")
+    f.write(f"--- started {time.strftime('%Y-%m-%d %H:%M:%S')}\n")
+    f.flush()
+    faulthandler.enable(file=f, all_threads=True)
+    _crash_log.file = f  # must stay open
+
+
 def main(video: str | None = None, start_ms: int = 0, tab: str = ""):
+    _crash_log()
     if sys.platform == "win32":
         try:
             import ctypes
