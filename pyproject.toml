@@ -13,6 +13,7 @@ dependencies = [
     "python-vlc",
     "janome",
     "pillow",
+    "tkinterdnd2",
     "charset-normalizer",
 ]
 

@@ -61,9 +61,12 @@ class Handler(BaseHTTPRequestHandler):
 
     # ------------------------------------------------------------------------- checks
 
+    extra_origins: tuple = ()  # tests only (the browser-extension harness page)
+
     def _origin_ok(self) -> bool:
         origin = self.headers.get("Origin")
-        return bool(origin) and origin.split("://")[0] in ("chrome-extension", "moz-extension", "safari-web-extension")
+        return bool(origin) and (origin.split("://")[0] in ("chrome-extension", "moz-extension", "safari-web-extension")
+                                 or origin in self.extra_origins)
 
     def _allowed(self, params: dict) -> bool:
         host = (self.headers.get("Host") or "").split(":")[0]
@@ -184,6 +187,50 @@ class Handler(BaseHTTPRequestHandler):
             out.append(words)
         return {"lines": out}
 
+    def api_annotate(self, p):
+        """One Japanese line (+ its English line): words with furigana/status/breakdown, and
+        colour pairs linking Japanese words to English character spans."""
+        from . import align, grammar
+
+        d = dictmod.shared()
+        statuses = self.study.statuses()
+        jp, en = p.get("jp", ""), p.get("en", "")
+        reserved = p.get("reserved") or {}
+        lines = jp.split("\n")
+        words_per_line = [nlp.words(line, d) for line in lines]
+        flat = [w for ws in words_per_line for w in ws]
+        pairs = align.align(flat, en, d, reserved=reserved) if en and p.get("match", True) else []
+        color_of = {pr.jp_index: pr.color for pr in pairs}
+        out, k = [], 0
+        for ws in words_per_line:
+            row = []
+            for w in ws:
+                row.append({"text": w.text, "lemma": w.lemma, "reading": w.reading, "lemma_reading": w.lemma_reading,
+                            "content": w.is_content, "status": statuses.get(w.lemma, "new"),
+                            "furigana": nlp.furigana(w.text, w.reading), "color": color_of.get(k),
+                            "breakdown": grammar.breakdown(w, d) if w.is_content else []})
+                k += 1
+            out.append(row)
+        spans = [[a, b, pr.color] for pr in pairs for a, b in pr.en_spans]
+        return {"lines": out, "en_spans": spans}
+
+    def api_wordinfo(self, p):
+        """Hover card data: dictionary entries and each kanji with readings and stroke paths."""
+        from . import kanji as kanjimod
+
+        d = dictmod.shared()
+        entries = d.lookup(p["lemma"], p.get("reading", ""), 2) if d else []
+        kdb = kanjimod.shared()
+        chars = []
+        for ch in dict.fromkeys(c for c in p["lemma"] if nlp.KANJI.match(c)):
+            k = kdb.get(ch) if kdb else None
+            chars.append({"literal": ch, "meanings": k.meanings[:5], "on": k.on[:4], "kun": k.kun[:4],
+                          "strokes": k.strokes, "grade": k.grade, "jlpt": k.jlpt, "freq": k.freq,
+                          "paths": k.paths} if k else {"literal": ch})
+        return {"entries": [{"headword": e.headword, "reading": e.reading, "senses": e.senses[:4]} for e in entries],
+                "kanji": chars, "kanji_installed": kdb is not None, "dictionary_installed": d is not None,
+                "status": self.study.status(p["lemma"])}
+
     def api_lookup(self, p):
         d = dictmod.shared()
         if d is None:
@@ -229,11 +276,12 @@ def _int(v):
         return None
 
 
-def make_server(settings: Settings | None = None, port: int | None = None, gui=None) -> ThreadingHTTPServer:
+def make_server(settings: Settings | None = None, port: int | None = None, gui=None,
+                extra_origins: tuple = ()) -> ThreadingHTTPServer:
     info = server_info()
     port = info["port"] if port is None else port
     handler = type("H", (Handler,), {"settings": settings or Settings(), "token": info["token"], "port": port,
-                                     "gui": gui, "study": Study()})
+                                     "gui": gui, "study": Study(), "extra_origins": tuple(extra_origins)})
     return ThreadingHTTPServer(("127.0.0.1", port), handler)
 
 

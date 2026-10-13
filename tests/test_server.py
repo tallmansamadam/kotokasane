@@ -39,3 +39,14 @@ def test_analyze_and_word_status(srv):
     requests.post(base + "/word", json={"lemma": "読む", "status": "known"}, headers=h)
     words = requests.post(base + "/analyze", json={"lines": ["本を読んだ"]}, headers=h).json()["lines"][0]
     assert [w for w in words if w["lemma"] == "読む"][0]["status"] == "known"
+
+
+def test_annotate_and_wordinfo(srv):
+    base, token = srv
+    h = {"Origin": "chrome-extension://x"}
+    r = requests.post(base + "/annotate", json={"jp": "本を読んだ\n元気？", "en": "I read the book."}, headers=h).json()
+    assert len(r["lines"]) == 2 and isinstance(r["en_spans"], list)
+    read = [w for w in r["lines"][0] if w["lemma"] == "読む"][0]
+    assert [p for p, _ in read["breakdown"]] == ["読ん", "だ"]
+    info = requests.post(base + "/wordinfo", json={"lemma": "本", "reading": "ほん"}, headers=h).json()
+    assert info["kanji"][0]["literal"] == "本" and "entries" in info

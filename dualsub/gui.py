@@ -21,7 +21,18 @@ VIDEO_TYPES = [("Video", "*.mkv *.mp4 *.avi *.m4v *.webm *.mov *.ts"), ("All fil
 SUB_TYPES = [("Subtitles", "*.srt *.ass *.ssa *.vtt"), ("All files", "*.*")]
 
 
-class App(tk.Tk):
+try:  # drag and drop needs the tkdnd extension (pip install tkinterdnd2)
+    from tkinterdnd2 import DND_FILES, TkinterDnD
+
+    _Base = TkinterDnD.Tk
+except Exception:  # noqa: BLE001 - any failure just means no drag and drop
+    DND_FILES, _Base = None, tk.Tk
+
+VIDEO_EXTS = {".mkv", ".mp4", ".avi", ".m4v", ".webm", ".mov", ".ts", ".m2ts", ".wmv", ".flv"}
+SUB_EXTS = {".srt", ".ass", ".ssa", ".vtt"}
+
+
+class App(_Base):
     def __init__(self, video: str | None = None, start_ms: int = 0, tab: str = ""):
         super().__init__()
         self.title(f"DualSub {VERSION}: Japanese study player")
@@ -70,6 +81,9 @@ class App(tk.Tk):
         self.config(menu=menu)
         self.bind("<Control-o>", lambda e: self.open_video())
         self.player.bind_keys(self)
+        if DND_FILES:
+            self.drop_target_register(DND_FILES)
+            self.dnd_bind("<<Drop>>", self._on_drop)
 
         self._start_server()
         self.after(50, self._pump)
@@ -119,6 +133,33 @@ class App(tk.Tk):
             return
         self.nb.select(self.builder)
         self.builder.run(path, extra=extra, then_play=True, start_ms=start_ms)
+
+    def _on_drop(self, event):
+        """Drop a video (optionally with subtitle files) to open it; drop subtitle files alone to use
+        them for the video that's open."""
+        from . import subs
+
+        files = [Path(f) for f in self.tk.splitlist(event.data)]
+        videos = [f for f in files if f.suffix.lower() in VIDEO_EXTS]
+        sub_files = [f for f in files if f.suffix.lower() in SUB_EXTS]
+        extra = {}
+        for f in sub_files:
+            try:
+                lang = subs.load(f).lang
+            except (OSError, ValueError):
+                continue
+            key = self.settings["target_lang"] if lang == self.settings["target_lang"] else self.settings["native_lang"]
+            extra[key] = str(f)
+        if videos:
+            self.open_video(str(videos[0]), extra=extra or None)
+        elif extra and self.builder.video_var.get():
+            self.open_video(self.builder.video_var.get(), extra=extra)
+        elif extra:
+            for k, v in extra.items():
+                (self.builder.ja_var if k == self.settings["target_lang"] else self.builder.en_var).set(v)
+            self.nb.select(self.builder)
+            self.status("Subtitle files set; now drop or choose the video")
+        return event.action
 
     def open_with_files(self):
         path = filedialog.askopenfilename(title="Open video", filetypes=VIDEO_TYPES)

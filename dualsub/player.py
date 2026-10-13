@@ -127,7 +127,7 @@ class PlayerTab(ttk.Frame):
         self.video_frame = tk.Frame(left, bg="black", width=960, height=540)
         self.video_frame.grid(row=0, column=0, sticky="nsew")
         self.video_frame.bind("<Button-1>", lambda e: self.toggle_play())
-        self.placeholder = tk.Label(self.video_frame, text="Open a video (Ctrl+O) or build subtitles first",
+        self.placeholder = tk.Label(self.video_frame, text="Drop a video here (and subtitle files, if you have them)\nor press Ctrl+O",
                                     bg="black", fg=DIM, font=("Segoe UI", 13))
         self.placeholder.place(relx=0.5, rely=0.5, anchor="center")
 
