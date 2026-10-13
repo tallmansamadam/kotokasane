@@ -4,6 +4,8 @@ python-vlc
 janome
 pillow
 tkinterdnd2
+PySide6
+pywin32
 charset-normalizer
 # optional
 anthropic

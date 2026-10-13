@@ -22,6 +22,10 @@ STOP = {"a", "an", "the", "to", "of", "be", "is", "are", "was", "were", "it", "i
         "my", "your", "he", "she", "we", "they", "them", "his", "her", "its", "our", "their", "what", "who"}
 
 
+# Japanese words too generic to colour-match (their glosses hit unrelated English: ない ~ "beings")
+JP_SKIP = {"ない", "ある", "いる", "する", "なる", "こと", "もの", "よう", "それ", "これ", "あれ", "そう", "ここ",
+           "そこ", "どう", "いう", "やる", "くる", "いく", "みる", "おる"}
+
 # English words so generic they only count when they are the word's main meaning
 WEAK = {"make", "get", "take", "like", "go", "come", "give", "put", "thing", "way", "time", "say", "see", "look",
         "let", "keep", "set", "turn", "run", "bring", "hold", "work", "well", "just", "even", "all", "only"}
@@ -90,7 +94,7 @@ def align(words: list[nlp.Word], english: str, dictionary, reserved: dict[str, s
     pairs = []
     color_i = 0
     for wi, w in enumerate(words):
-        if not w.is_content or w.pos in ("感動詞",):
+        if not w.is_content or w.pos in ("感動詞",) or w.lemma in JP_SKIP:
             continue
         spans: list[tuple[int, int]] = []
         if dictionary is not None:

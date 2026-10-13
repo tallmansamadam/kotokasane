@@ -1,0 +1,1531 @@
+"""Qt study player: VLC video, an interactive subtitle panel, word cards, Scene Gate and the sidebar."""
+
+from __future__ import annotations
+
+import bisect
+import os
+import random
+import threading
+import webbrowser
+from functools import lru_cache
+from pathlib import Path
+
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QCursor, QFont, QFontMetricsF, QKeySequence, QLinearGradient, QPainter, QPainterPath, QPen, QShortcut
+from PySide6.QtWidgets import (QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton,
+                               QScrollArea, QSizePolicy, QSlider, QTabWidget, QTextBrowser, QToolButton, QTreeWidget,
+                               QTreeWidgetItem, QVBoxLayout, QWidget)
+
+from .. import align, grammar, media, nlp, scenes
+from .. import dictionary as dictmod
+from .. import kanji as kanjimod
+from ..config import Settings
+from ..pipeline import video_key
+from ..study import IGNORED, KNOWN, LEARNING, NEW, Study
+from ..subs import Cue, Track
+from . import theme as T
+from .theme import Fonts, font, icon_button, shadow
+
+STATUS_COLORS = {NEW: T.TEAL, LEARNING: T.AMBER}
+
+
+def fmt_ms(ms: int) -> str:
+    s = max(0, int(ms)) // 1000
+    return f"{s // 3600}:{s // 60 % 60:02d}:{s % 60:02d}" if s >= 3600 else f"{s // 60}:{s % 60:02d}"
+
+
+class Clock:
+    """libvlc reports time in coarse steps; interpolate between reports for smooth, accurate time."""
+
+    def __init__(self):
+        import time
+
+        self._t = time.perf_counter
+        self.base_ms, self.base_at, self.last_reported, self.rate, self.playing = 0, self._t(), -1, 1.0, False
+
+    def update(self, reported_ms: int, playing: bool, rate: float):
+        now = self._t()
+        self.rate = rate or 1.0
+        if not playing:
+            self.base_ms, self.base_at, self.playing, self.last_reported = max(0, reported_ms), now, False, reported_ms
+            return
+        if reported_ms != self.last_reported:
+            est = self.now()
+            if not self.playing or abs(reported_ms - est) > 250 or reported_ms > est:
+                self.base_ms, self.base_at = reported_ms, now
+            self.last_reported = reported_ms
+        self.playing = True
+
+    def now(self) -> int:
+        return self.base_ms if not self.playing else int(self.base_ms + (self._t() - self.base_at) * 1000 * self.rate)
+
+    def jump(self, ms: int):
+        self.base_ms, self.base_at, self.last_reported = ms, self._t(), -1
+
+
+# ------------------------------------------------------------------------- subtitle panel
+
+
+class SubtitleView(QWidget):
+    """Fixed-height panel: Japanese rows (with furigana) sit on a baseline just above the English rows."""
+
+    hovered = Signal(object, object, QRectF)  # word, cue, global rect
+    unhovered = Signal()
+    clicked = Signal(object, object, QPointF)
+    entered = Signal()
+
+    PAD, GAP, JP_ROWS, EN_ROWS = 10, 8, 2, 2
+
+    def __init__(self, player: "PlayerPage"):
+        super().__init__()
+        self.player = player
+        self.setObjectName("subpanel")
+        self.setMouseTracking(True)
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.f = {"jp": font(Fonts.jp, 27, QFont.Weight.Bold), "ruby": font(Fonts.jp, 12, QFont.Weight.Medium),
+                  "en": font(Fonts.ui, 17)}
+        self.fs = {"jp": font(Fonts.jp, 21, QFont.Weight.Bold), "ruby": font(Fonts.jp, 10, QFont.Weight.Medium),
+                   "en": font(Fonts.ui, 14)}
+        self.tl: list[Cue] = []
+        self.nl: list[Cue] = []
+        self.boxes: list[tuple[QRectF, nlp.Word, Cue]] = []
+        self.en_rect = QRectF()
+        self.hover_word = None
+        self.reveal = False
+        self.setFixedHeight(int(self._height()))
+
+    def _row_h(self, fs) -> float:
+        return QFontMetricsF(fs["ruby"]).height() + QFontMetricsF(fs["jp"]).height() + 2
+
+    def _height(self) -> float:
+        return self.PAD * 2 + self.JP_ROWS * self._row_h(self.f) + self.GAP + \
+            self.EN_ROWS * (QFontMetricsF(self.f["en"]).height() + 3)
+
+    def show_lines(self, tl, nl):
+        self.tl, self.nl = tl, nl
+        self.hover_word = None
+        self.update()
+
+    # ---------------------------------------------------------------- layout helpers
+
+    def _word_w(self, w, fs) -> float:
+        mj, mr = QFontMetricsF(fs["jp"]), QFontMetricsF(fs["ruby"])
+        if not self.player.opt("furigana"):
+            return mj.horizontalAdvance(w.text)
+        return sum(max(mj.horizontalAdvance(p), mr.horizontalAdvance(r) if r else 0) for p, r in nlp.furigana(w.text, w.reading))
+
+    def _rows(self, fs, width):
+        rows = []
+        for cue in self.tl:
+            for line in cue.text.split("\n"):
+                row, rw = [], 0.0
+                for w in self.player.analyze(line):
+                    ww = self._word_w(w, fs)
+                    if row and rw + ww > width - 48:
+                        rows.append((cue, row))
+                        row, rw = [], 0.0
+                    row.append((w, ww))
+                    rw += ww
+                if row:
+                    rows.append((cue, row))
+        return rows
+
+    # ----------------------------------------------------------------------- painting
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+        g = QLinearGradient(0, 0, 0, self.height())
+        g.setColorAt(0, QColor("#0d0f14"))
+        g.setColorAt(1, QColor("#14171e"))
+        p.fillRect(self.rect(), g)
+        self.boxes = []
+        width = self.width()
+        pl = self.player
+        gate_colors = pl.vocab_colors()
+        native = " ".join(c.text.replace("\n", " ") for c in self.nl)
+        word_colors, en_spans = {}, []
+        words = [w for cue in self.tl for line in cue.text.split("\n") for w in pl.analyze(line)]
+        if pl.opt("match") and native and words:
+            for pr in align.align(words, native, dictmod.shared(), reserved=gate_colors):
+                word_colors[id(words[pr.jp_index])] = pr.color
+                en_spans += [(a, b, pr.color) for a, b in pr.en_spans]
+        for w in words:
+            if w.lemma in gate_colors:
+                word_colors[id(w)] = gate_colors[w.lemma]
+
+        jp_top = self.PAD
+        jp_bottom = jp_top + self.JP_ROWS * self._row_h(self.f)
+        en_top = jp_bottom + self.GAP
+        for fs in (self.f, self.fs):
+            rows = self._rows(fs, width)
+            row_h = self._row_h(fs)
+            if len(rows) * row_h <= jp_bottom - jp_top:
+                break
+        mj, mr = QFontMetricsF(fs["jp"]), QFontMetricsF(fs["ruby"])
+        ruby_h = mr.height()
+        y = max(jp_top - row_h, jp_bottom - len(rows) * row_h)
+        for cue, row in rows:
+            x = (width - sum(ww for _, ww in row)) / 2
+            badge = "MT" if cue.mt else ("ASR" if cue.style == "ASR" else "")
+            if badge:
+                self._badge(p, x - 8, y + ruby_h + mj.height() / 2, badge)
+            for w, ww in row:
+                self._word(p, w, cue, x, y, ruby_h, mj, mr, fs, word_colors.get(id(w)), w.lemma in gate_colors)
+                x += ww
+            y += row_h
+
+        mode = pl.opt("native_mode")
+        self.en_rect = QRectF(0, en_top - 2, width, self.height() - en_top)
+        if self.nl and mode != "hide":
+            if mode == "show" or self.reveal:
+                fnt = self.f["en"]
+                if len(self._en_rows(native, width, fnt)) > self.EN_ROWS:
+                    fnt = self.fs["en"]
+                fg = QColor(T.MT if any(c.mt for c in self.nl) else "#d9dce4")
+                self._english(p, native, en_spans, en_top, width, fnt, fg)
+            else:
+                m = QFontMetricsF(self.f["en"])
+                w = min(width - 80, m.horizontalAdvance(native) + 24)
+                r = QRectF((width - w) / 2, en_top, w, m.height() + 6)
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QColor(T.RAISED))
+                p.drawRoundedRect(r, 8, 8)
+                p.setPen(QColor(T.FAINT))
+                p.setFont(font(Fonts.ui, 12))
+                p.drawText(r, Qt.AlignmentFlag.AlignCenter, "English: hover here or press E")
+        p.end()
+
+    def _badge(self, p, right, cy, text):
+        f = font(Fonts.ui, 10, QFont.Weight.Bold)
+        w = QFontMetricsF(f).horizontalAdvance(text) + 10
+        r = QRectF(right - w, cy - 9, w, 18)
+        c = QColor(T.MT if text == "MT" else T.ASR)
+        p.setPen(QPen(c, 1))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRoundedRect(r, 9, 9)
+        p.setFont(f)
+        p.drawText(r, Qt.AlignmentFlag.AlignCenter, text)
+
+    def _word(self, p, w, cue, x, y, ruby_h, mj, mr, fs, color, strong):
+        status = self.player.statuses.get(w.lemma, NEW)
+        x0 = x
+        hovered = self.hover_word is w
+        line_h = mj.height()
+        total = self._word_w(w, fs)
+        if hovered and w.is_content:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(255, 255, 255, 26))
+            p.drawRoundedRect(QRectF(x0 - 3, y, total + 6, ruby_h + line_h + 2), 6, 6)
+        fg = QColor(color) if color else QColor("#f4f5f8")
+        pieces = nlp.furigana(w.text, w.reading) if self.player.opt("furigana") else [(w.text, None)]
+        for piece, ruby in pieces:
+            pw = max(mj.horizontalAdvance(piece), mr.horizontalAdvance(ruby) if ruby else 0)
+            if ruby:
+                p.setFont(fs["ruby"])
+                p.setPen(QColor(color) if color else QColor("#c7cbd6"))
+                p.drawText(QRectF(x, y, pw, ruby_h), Qt.AlignmentFlag.AlignCenter, ruby)
+            p.setFont(fs["jp"])
+            # soft outline for legibility, then the glyphs
+            path = QPainterPath()
+            tx = x + (pw - mj.horizontalAdvance(piece)) / 2
+            path.addText(QPointF(tx, y + ruby_h + mj.ascent()), fs["jp"], piece)
+            p.setPen(QPen(QColor(0, 0, 0, 170), 3.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
+                          Qt.PenJoinStyle.RoundJoin))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawPath(path)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(fg)
+            p.drawPath(path)
+            x += pw
+        if w.is_content:
+            base = y + ruby_h + line_h - 1
+            if color:
+                p.setPen(QPen(QColor(color), 3 if strong else 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                p.drawLine(QPointF(x0 + 1, base), QPointF(x - 1, base))
+            elif status in STATUS_COLORS:
+                pen = QPen(QColor(STATUS_COLORS[status]), 1.4)
+                if status == NEW:
+                    pen.setStyle(Qt.PenStyle.DotLine)
+                p.setPen(pen)
+                p.drawLine(QPointF(x0 + 2, base), QPointF(x - 2, base))
+            self.boxes.append((QRectF(x0, y, x - x0, ruby_h + line_h + 2), w, cue))
+
+    def _en_rows(self, text, width, fnt):
+        m = QFontMetricsF(fnt)
+        space = m.horizontalAdvance(" ")
+        rows, row, rw = [], [], 0.0
+        import re
+
+        for mt in re.finditer(r"\S+", text):
+            ww = m.horizontalAdvance(mt.group(0))
+            if row and rw + space + ww > width - 60:
+                rows.append((row, rw))
+                row, rw = [], 0.0
+            rw += (space if row else 0) + ww
+            row.append((mt, ww))
+        if row:
+            rows.append((row, rw))
+        return rows
+
+    def _english(self, p, text, spans, y, width, fnt, fg):
+        m = QFontMetricsF(fnt)
+        space = m.horizontalAdvance(" ")
+        p.setFont(fnt)
+        for row, rw in self._en_rows(text, width, fnt):
+            x = (width - rw) / 2
+            for mt, ww in row:
+                color = next((c for a, b, c in spans if a < mt.end() and mt.start() < b), None)
+                p.setPen(QColor(color) if color else fg)
+                p.drawText(QPointF(x, y + m.ascent()), mt.group(0))
+                if color:
+                    p.setPen(QPen(QColor(color), 1.2))
+                    p.drawLine(QPointF(x, y + m.height()), QPointF(x + ww, y + m.height()))
+                x += ww + space
+            y += m.height() + 3
+
+    # -------------------------------------------------------------------------- mouse
+
+    def _hit(self, pos):
+        for r, w, cue in self.boxes:
+            if r.contains(pos):
+                return r, w, cue
+        return None
+
+    def mouseMoveEvent(self, e):
+        hit = self._hit(e.position())
+        if self.player.opt("native_mode") == "hover":
+            reveal = self.en_rect.contains(e.position())
+            if reveal != self.reveal:
+                self.reveal = reveal
+                self.update()
+        if hit is None:
+            if self.hover_word is not None:
+                self.hover_word = None
+                self.update()
+                self.unhovered.emit()
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+            return
+        r, w, cue = hit
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        if w is not self.hover_word:
+            self.hover_word = w
+            self.update()
+            top_left = self.mapToGlobal(r.topLeft().toPoint())
+            self.hovered.emit(w, cue, QRectF(top_left.x(), top_left.y(), r.width(), r.height()))
+
+    def mousePressEvent(self, e):
+        hit = self._hit(e.position())
+        if hit:
+            self.clicked.emit(hit[1], hit[2], e.globalPosition())
+
+    def enterEvent(self, e):
+        self.entered.emit()
+
+    def leaveEvent(self, e):
+        if self.hover_word is not None:
+            self.hover_word = None
+            self.update()
+            self.unhovered.emit()
+        if self.reveal:
+            self.reveal = False
+            self.update()
+
+
+# ------------------------------------------------------------------------------ word card
+
+
+class StrokeView(QWidget):
+    """A kanji's strokes drawn one by one, numbered, on a paper square; loops."""
+
+    def __init__(self, paths: list[str], literal: str, size: int = 92):
+        super().__init__()
+        self.setFixedSize(size, size)
+        self.literal = literal
+        s = (size - 8) / 109
+        self.strokes = [[QPointF(4 + x * s, 4 + y * s) for x, y in kanjimod.path_points(d)] for d in paths]
+        self.stroke, self.point = 0, 1
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self._tick)
+        if self.strokes:
+            self.timer.start(14)
+
+    def _tick(self):
+        if self.stroke >= len(self.strokes):
+            self.timer.stop()
+            QTimer.singleShot(1400, self._restart)
+            return
+        pts = self.strokes[self.stroke]
+        self.point += 1
+        if self.point >= len(pts):
+            self.stroke += 1
+            self.point = 1
+            self.timer.setInterval(150)
+        else:
+            self.timer.setInterval(14)
+        self.update()
+
+    def _restart(self):
+        self.stroke, self.point = 0, 1
+        self.timer.start(14)
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("#fbfaf6"))
+        p.drawRoundedRect(QRectF(self.rect()), 8, 8)
+        p.setPen(QPen(QColor("#ece9e0"), 1, Qt.PenStyle.DashLine))
+        c = self.width() / 2
+        p.drawLine(QPointF(c, 4), QPointF(c, self.height() - 4))
+        p.drawLine(QPointF(4, c), QPointF(self.width() - 4, c))
+        if not self.strokes:
+            p.setPen(QColor("#222"))
+            p.setFont(font(Fonts.jp, 58))
+            p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self.literal)
+            return
+        ghost = QPen(QColor("#e4e1d8"), 4.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+        ink = QPen(QColor("#1d1f24"), 4.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+        for pts in self.strokes:
+            p.setPen(ghost)
+            p.drawPolyline(pts)
+        for k, pts in enumerate(self.strokes[: self.stroke + 1]):
+            upto = pts if k < self.stroke else pts[: self.point]
+            if len(upto) > 1:
+                p.setPen(ink if k < self.stroke else QPen(QColor(T.DANGER), 4.2, Qt.PenStyle.SolidLine,
+                                                         Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+                p.drawPolyline(upto)
+        p.setFont(font(Fonts.ui, 9, QFont.Weight.Bold))
+        p.setPen(QColor("#c0392b"))
+        for k, pts in enumerate(self.strokes[: self.stroke + 1]):
+            if pts:
+                p.drawText(pts[0] + QPointF(-6, -2), str(k + 1))
+
+
+class WordCard(QWidget):
+    def __init__(self, player: "PlayerPage", w: nlp.Word, cue: Cue, word_rect: QRectF):
+        super().__init__(None, Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.player, self.word, self.word_rect = player, w, word_rect
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(14, 14, 14, 14)
+        frame = QFrame()
+        frame.setObjectName("wordcard")
+        frame.setFixedWidth(440)
+        shadow(frame, 30, 170, 8)
+        outer.addWidget(frame)
+        lay = QVBoxLayout(frame)
+        lay.setContentsMargins(16, 14, 16, 12)
+        lay.setSpacing(6)
+        d = dictmod.shared()
+        entries = d.lookup(w.lemma, w.lemma_reading, 2) if d else []
+        e0 = entries[0] if entries else None
+        pos = ", ".join(e0.senses[0]["pos"][:2]) if e0 and e0.senses and e0.senses[0]["pos"] else ""
+        head = QLabel(f"<span style='font-family:\"{Fonts.jp}\"; font-size:26px; font-weight:700'>{w.lemma}</span>"
+                      f"&nbsp;&nbsp;<span style='color:{T.MUTED}; font-size:15px'>{e0.reading if e0 else w.lemma_reading}</span>"
+                      + (f"&nbsp;&nbsp;<span style='color:{T.FAINT}; font-size:11px'>{pos}</span>" if pos else ""))
+        lay.addWidget(head)
+        if e0:
+            for i, s in enumerate(e0.senses[:3], 1):
+                lab = QLabel(f"<span style='color:{T.FAINT}'>{i}.</span> " + "; ".join(s["gloss"][:4]))
+                lab.setWordWrap(True)
+                lay.addWidget(lab)
+        else:
+            lay.addWidget(self._dim("(no dictionary entry)" if d else "Dictionary not installed (Settings)"))
+        parts = grammar.breakdown(w, d)
+        if len(parts) > 1 or (parts and w.text != w.lemma):
+            lay.addWidget(self._section("How it's built"))
+            grid = QGridLayout()
+            grid.setHorizontalSpacing(12)
+            grid.setVerticalSpacing(2)
+            for r, (piece, desc) in enumerate(parts):
+                a = QLabel(piece)
+                a.setFont(font(Fonts.jp, 15, QFont.Weight.Bold))
+                b = QLabel(desc)
+                b.setWordWrap(True)
+                b.setStyleSheet(f"color:{T.MUTED}; font-size:12px")
+                grid.addWidget(a, r, 0, Qt.AlignmentFlag.AlignTop)
+                grid.addWidget(b, r, 1)
+            grid.setColumnStretch(1, 1)
+            lay.addLayout(grid)
+        chars = list(dict.fromkeys(ch for ch in w.lemma if nlp.KANJI.match(ch)))[:4]
+        if chars:
+            lay.addWidget(self._section("Kanji"))
+            kdb = kanjimod.shared()
+            for ch in chars:
+                k = kdb.get(ch) if kdb else None
+                row = QHBoxLayout()
+                row.setSpacing(12)
+                row.addWidget(StrokeView(k.paths if k else [], ch), 0, Qt.AlignmentFlag.AlignTop)
+                info = QVBoxLayout()
+                info.setSpacing(1)
+                if k is None:
+                    info.addWidget(self._dim("Kanji details and stroke order: Settings → Download kanji data"))
+                else:
+                    m = QLabel(", ".join(k.meanings[:5]))
+                    m.setWordWrap(True)
+                    m.setStyleSheet("font-weight:600")
+                    info.addWidget(m)
+                    if k.on:
+                        info.addWidget(self._reading("On", "、".join(k.on[:4])))
+                    if k.kun:
+                        info.addWidget(self._reading("Kun", "、".join(k.kun[:4])))
+                    meta = [f"{k.strokes} strokes"]
+                    if k.grade:
+                        meta.append(f"grade {k.grade}" if k.grade <= 6 else "secondary school" if k.grade == 8 else "jinmeiyō")
+                    if k.jlpt:
+                        meta.append(f"old JLPT {k.jlpt}")
+                    if k.freq:
+                        meta.append(f"#{k.freq} most common")
+                    info.addWidget(self._dim(" · ".join(meta)))
+                info.addStretch()
+                row.addLayout(info, 1)
+                lay.addLayout(row)
+        foot = self._dim("click the word for status and flashcards")
+        foot.setAlignment(Qt.AlignmentFlag.AlignRight)
+        lay.addWidget(foot)
+        self.adjustSize()
+        self._place()
+        self._away = 0
+        self.poll = QTimer(self)
+        self.poll.timeout.connect(self._watch)
+        self.poll.start(150)
+
+    def _section(self, text):
+        lab = QLabel(text.upper())
+        lab.setStyleSheet(f"color:{T.ACCENT}; font-size:11px; font-weight:700; letter-spacing:1px; margin-top:6px")
+        return lab
+
+    def _dim(self, text):
+        lab = QLabel(text)
+        lab.setWordWrap(True)
+        lab.setStyleSheet(f"color:{T.FAINT}; font-size:11px")
+        return lab
+
+    def _reading(self, label, value):
+        lab = QLabel(f"<span style='color:{T.FAINT}'>{label}</span>&nbsp;&nbsp;"
+                     f"<span style='font-family:\"{Fonts.jp}\"'>{value}</span>")
+        return lab
+
+    def _place(self):
+        r = self.word_rect
+        screen = self.screen().availableGeometry() if self.screen() else None
+        x = int(r.left() - 14)
+        y = int(r.top() - self.height() + 6)
+        if screen is not None:
+            if y < screen.top():
+                y = int(r.bottom() - 6)
+            x = max(screen.left(), min(x, screen.right() - self.width()))
+        self.move(x, y)
+
+    def _watch(self):
+        pos = QCursor.pos()
+        on_card = self.geometry().adjusted(14, 14, -14, -14).contains(pos)
+        r = self.word_rect.adjusted(-2, -6, 2, 6)
+        on_word = r.contains(QPointF(pos))
+        self._away = 0 if (on_card or on_word) else self._away + 1
+        if self._away >= 2:
+            self.close_card()
+
+    def over(self) -> bool:
+        return self.isVisible() and self.geometry().contains(QCursor.pos())
+
+    def close_card(self):
+        self.poll.stop()
+        if self.player.card is self:
+            self.player.card = None
+        self.close()
+        self.deleteLater()
+
+
+class LookupPopup(QWidget):
+    def __init__(self, player: "PlayerPage", w: nlp.Word, cue: Cue, gpos: QPointF):
+        super().__init__(None, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.player = player
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(14, 14, 14, 14)
+        frame = QFrame()
+        frame.setObjectName("popup")
+        frame.setFixedWidth(400)
+        shadow(frame)
+        outer.addWidget(frame)
+        lay = QVBoxLayout(frame)
+        lay.setContentsMargins(16, 14, 16, 14)
+        d = dictmod.shared()
+        entries = d.lookup(w.lemma, w.lemma_reading, 3) if d else []
+        reading = entries[0].reading if entries else w.lemma_reading
+        lay.addWidget(QLabel(f"<span style='font-family:\"{Fonts.jp}\"; font-size:24px; font-weight:700'>{w.lemma}</span>"
+                             f"&nbsp;&nbsp;<span style='color:{T.MUTED}'>{reading}</span>"))
+        for e in entries:
+            if e is not entries[0]:
+                lay.addWidget(QLabel(f"<b>{e.headword}</b> <span style='color:{T.MUTED}'>{e.reading}</span>"))
+            for i, s in enumerate(e.senses[:4], 1):
+                lab = QLabel(f"<span style='color:{T.FAINT}'>{i}.</span> " + "; ".join(s["gloss"][:4]))
+                lab.setWordWrap(True)
+                lay.addWidget(lab)
+        status = player.statuses.get(w.lemma, NEW)
+        row = QHBoxLayout()
+        for label, st in (("Known", KNOWN), ("Learning", LEARNING), ("Ignore", IGNORED)):
+            b = QPushButton(("✓ " if status == st else "") + label)
+            b.clicked.connect(lambda _=False, st=st: (player.set_status(w.lemma, st), self.close()))
+            row.addWidget(b)
+        meaning = entries[0].short(3) if entries else ""
+        add = QPushButton("＋ Card")
+        add.setProperty("class", "primary")
+        add.setEnabled(not (cue.mt and not player.settings["mine_from_mt"]))
+        self.msg = QLabel("")
+        self.msg.setStyleSheet(f"color:{T.TEAL}; font-size:12px")
+        add.clicked.connect(lambda: self.msg.setText(player.add_card(w.lemma, reading, meaning, cue)))
+        row.addWidget(add)
+        lay.addLayout(row)
+        jisho = QPushButton("Open in jisho.org")
+        jisho.setProperty("class", "ghost")
+        jisho.clicked.connect(lambda: webbrowser.open(f"https://jisho.org/search/{w.lemma}"))
+        lay.addWidget(jisho, 0, Qt.AlignmentFlag.AlignRight)
+        lay.addWidget(self.msg)
+        if cue.mt:
+            lay.addWidget(QLabel(f"<span style='color:{T.DANGER}; font-size:11px'>This line is machine translated.</span>"))
+        self.adjustSize()
+        self.move(int(gpos.x() - 30), int(gpos.y() - self.height() - 6))
+
+
+# ------------------------------------------------------------------------------- the gate
+
+
+class GateDialog(QDialog):
+    def __init__(self, player: "PlayerPage", scene: scenes.Scene, items: list[scenes.VocabItem]):
+        super().__init__(player.window())
+        self.player, self.scene, self.items = player, scene, items
+        self.known: list[str] = []
+        self.setWindowTitle(f"Scene {scene.index + 1}")
+        self.setModal(True)
+        self.resize(780, 600)
+        self.setStyleSheet(f"QDialog {{ background: {T.BG}; }}")
+        self.lay = QVBoxLayout(self)
+        self.lay.setContentsMargins(22, 18, 22, 18)
+        self.body = QWidget()
+        self.lay.addWidget(self.body, 1)
+        self.show_intro()
+
+    def _clear(self):
+        self.body.deleteLater()
+        self.body = QWidget()
+        self.lay.insertWidget(0, self.body, 1)
+        return QVBoxLayout(self.body)
+
+    def _example(self, v, size=17):
+        text = v.example.text.replace("\n", " ")
+        target = v.surface if v.surface in text else v.lemma
+        html = text.replace(target, f"<span style='color:{v.color}; text-decoration: underline'>{target}</span>", 1)
+        lab = QLabel(html)
+        lab.setWordWrap(True)
+        lab.setStyleSheet(f"background:{T.SUB_BG}; border-radius:8px; padding:10px 12px; "
+                          f"font-family:'{Fonts.jp}'; font-size:{size}px")
+        return lab
+
+    def show_intro(self):
+        lay = self._clear()
+        title = QLabel(f"Scene {self.scene.index + 1} — {len(self.items)} new words")
+        title.setObjectName("h1")
+        lay.addWidget(title)
+        sub = QLabel("Learn them, then a quick quiz unlocks the scene. Each keeps its colour in the subtitles.")
+        sub.setObjectName("muted")
+        lay.addWidget(sub)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        inner = QWidget()
+        il = QVBoxLayout(inner)
+        il.setSpacing(10)
+        for v in self.items:
+            card = QFrame()
+            card.setObjectName("card")
+            card.setStyleSheet(f"#card {{ border-left: 4px solid {v.color}; }}")
+            cl = QVBoxLayout(card)
+            top = QHBoxLayout()
+            top.addWidget(QLabel(f"<span style='font-family:\"{Fonts.jp}\"; font-size:26px; font-weight:700; color:{v.color}'>"
+                                 f"{v.lemma}</span>&nbsp;&nbsp;<span style='color:{T.MUTED}; font-size:15px'>{v.reading}</span>"))
+            m = QLabel(v.meaning)
+            m.setWordWrap(True)
+            top.addWidget(m, 1)
+            known = QPushButton("I know this")
+            known.setProperty("class", "ghost")
+            known.clicked.connect(lambda _=False, v=v, c=card: (self.known.append(v.lemma),
+                                                                 self.items.remove(v), c.deleteLater()))
+            top.addWidget(known)
+            cl.addLayout(top)
+            cl.addWidget(self._example(v, 15))
+            en = self.player.native_for(v.example).replace("\n", " ")
+            if en:
+                e = QLabel(en)
+                e.setObjectName("faint")
+                e.setWordWrap(True)
+                cl.addWidget(e)
+            il.addWidget(card)
+        il.addStretch()
+        scroll.setWidget(inner)
+        lay.addWidget(scroll, 1)
+        row = QHBoxLayout()
+        skip = QPushButton("Watch without the gate")
+        skip.setProperty("class", "ghost")
+        skip.clicked.connect(self.skip)
+        row.addWidget(skip)
+        row.addStretch()
+        go = QPushButton("Start quiz")
+        go.setProperty("class", "primary")
+        go.setDefault(True)
+        go.clicked.connect(self.start_quiz)
+        row.addWidget(go)
+        lay.addLayout(row)
+
+    def skip(self):
+        self.player.set_opt("scene_gate", False)
+        self.finish(False)
+
+    def start_quiz(self):
+        if not self.items:
+            self.finish(True)
+            return
+        self.queue = scenes.make_quiz(self.items, dictmod.shared())
+        random.shuffle(self.queue)
+        self.correct = set()
+        self.ask()
+
+    def ask(self):
+        lay = self._clear()
+        if not self.queue:
+            done = QLabel("Scene unlocked")
+            done.setObjectName("h1")
+            lay.addStretch()
+            lay.addWidget(done, 0, Qt.AlignmentFlag.AlignCenter)
+            lay.addStretch()
+            QTimer.singleShot(800, lambda: self.finish(True))
+            return
+        q = self.queue[0]
+        v = q.item
+        dots = QLabel("".join(f"<span style='color:{it.color}; font-size:18px'>{'●' if it.lemma in self.correct else '○'}</span> "
+                              for it in self.items))
+        lay.addWidget(dots)
+        word = QLabel(v.lemma)
+        word.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        word.setStyleSheet(f"font-family:'{Fonts.jp}'; font-size:52px; font-weight:700; color:{v.color}")
+        lay.addWidget(word)
+        lay.addWidget(self._example(v))
+        self.feedback = QLabel("")
+        self.feedback.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        if q.kind == "meaning":
+            lab = QLabel("What does it mean?")
+            lab.setObjectName("muted")
+            lay.addWidget(lab, 0, Qt.AlignmentFlag.AlignCenter)
+            for i, opt in enumerate(q.options, 1):
+                b = QPushButton(f"{i}.  {opt}")
+                b.setStyleSheet("text-align:left; padding:10px 14px")
+                b.clicked.connect(lambda _=False, o=opt: self.answer(q, o))
+                QShortcut(QKeySequence(str(i)), b, activated=b.click)
+                lay.addWidget(b)
+        else:
+            lab = QLabel("How is it read? (kana or romaji)")
+            lab.setObjectName("muted")
+            lay.addWidget(lab, 0, Qt.AlignmentFlag.AlignCenter)
+            entry = QLineEdit()
+            entry.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            entry.setStyleSheet(f"font-family:'{Fonts.jp}'; font-size:22px; padding:10px")
+            entry.returnPressed.connect(lambda: self.answer(q, entry.text()))
+            lay.addWidget(entry)
+            QTimer.singleShot(0, entry.setFocus)
+        lay.addWidget(self.feedback)
+        lay.addStretch()
+
+    def answer(self, q, given):
+        if not self.queue or self.queue[0] is not q:
+            return
+        ok = (given == q.answer) if q.kind == "meaning" else nlp.same_reading(given, q.answer)
+        self.queue.pop(0)
+        if ok:
+            self.correct.add(q.item.lemma)
+            self.feedback.setText(f"<span style='color:{T.TEAL}; font-size:16px'>✓ correct</span>")
+            QTimer.singleShot(450, self.ask)
+        else:
+            self.queue.append(scenes.make_quiz([q.item], dictmod.shared())[0])
+            extra = q.item.reading if q.kind == "meaning" else q.item.meaning
+            self.feedback.setText(f"<span style='color:{T.DANGER}; font-size:16px'>✗ {q.answer}</span>"
+                                  f"<br><span style='color:{T.MUTED}'>{extra}</span>")
+            QTimer.singleShot(1700, self.ask)
+
+    def finish(self, passed):
+        self.player.gate_finished(self.scene, passed, self.known)
+        self.accept()
+
+    def reject(self):
+        self.finish(False)
+
+
+# ---------------------------------------------------------------------------- the page
+
+
+class PlayerPage(QWidget):
+    def __init__(self, app, settings: Settings, study: Study):
+        super().__init__()
+        self.setObjectName("page")
+        self.app, self.settings, self.study = app, settings, study
+        self.video = ""
+        self.tl_lang, self.nl_lang = settings["target_lang"], settings["native_lang"]
+        self.target: Track | None = None
+        self.native: Track | None = None
+        self.tl_cues: list[Cue] = []
+        self.nl_cues: list[Cue] = []
+        self.tl_starts: list[int] = []
+        self.nl_starts: list[int] = []
+        self.offsets = {"tl": 0, "nl": 0}
+        self.scene_list: list[scenes.Scene] = []
+        self.unlocked: set[int] = set()
+        self.scene_vocab: dict[int, list[scenes.VocabItem]] = {}
+        self.gate_open = False
+        self.statuses = study.statuses()
+        self.clock = Clock()
+        self.duration = 0
+        self.vlc = self.mp = None
+        self.audio_stream = None
+        self.paused_for_cue = None
+        self.current_tl = None
+        self.card: WordCard | None = None
+        self.popup: LookupPopup | None = None
+        self.paused_by_hover = False
+        self._last_key = None
+        self._grammar_line = None
+        self._build()
+        self._init_vlc()
+        self.tick = QTimer(self)
+        self.tick.timeout.connect(self._tick)
+        self.tick.start(25)
+
+    # ------------------------------------------------------------------------ options
+
+    DEFAULTS = {"furigana": True, "match": True, "speak_on_hover": True, "pause_on_hover": True,
+                "grammar_panel": False, "scene_gate": True, "auto_pause": False, "native_mode": "hover"}
+
+    def opt(self, key):
+        return self.settings.get(key, self.DEFAULTS.get(key))
+
+    def set_opt(self, key, value):
+        self.settings[key] = value
+        self.settings.save()
+        chip = self.chips.get(key)
+        if chip is not None and chip.isChecked() != bool(value):
+            chip.setChecked(bool(value))
+        if key == "grammar_panel":
+            self.side_tabs.setCurrentIndex(1 if value else 0)
+            self._grammar_line = None
+        if key == "scene_gate":
+            self._fill_transcript()
+        self._render(force=True)
+
+    # -------------------------------------------------------------------------- layout
+
+    def _build(self):
+        root = QHBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+        left = QVBoxLayout()
+        left.setSpacing(0)
+        root.addLayout(left, 1)
+
+        self.video_frame = QFrame()
+        self.video_frame.setStyleSheet("background: #000;")
+        self.video_frame.setAttribute(Qt.WidgetAttribute.WA_NativeWindow)
+        self.video_frame.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.video_frame.mousePressEvent = lambda e: self.toggle_play()
+        self.placeholder = QLabel("Drop a video here, with its subtitle files if you have them\nor press Ctrl+O",
+                                  self.video_frame)
+        self.placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.placeholder.setStyleSheet(f"color:{T.FAINT}; font-size:15px; background: transparent")
+        vl = QVBoxLayout(self.video_frame)
+        vl.addWidget(self.placeholder)
+        left.addWidget(self.video_frame, 1)
+
+        self.subs = SubtitleView(self)
+        self.subs.hovered.connect(self._hover_word)
+        self.subs.unhovered.connect(self._unhover_word)
+        self.subs.clicked.connect(self._click_word)
+        self.subs.entered.connect(self._hover_pause)
+        left.addWidget(self.subs)
+
+        self.legend = QWidget()
+        self.legend.setFixedHeight(30)
+        self.legend.setStyleSheet(f"background:{T.SUB_BG};")
+        self.legend_lay = QHBoxLayout(self.legend)
+        self.legend_lay.setContentsMargins(14, 0, 14, 4)
+        self.legend_lay.setSpacing(14)
+        left.addWidget(self.legend)
+
+        controls = QFrame()
+        controls.setObjectName("controls")
+        cl = QVBoxLayout(controls)
+        cl.setContentsMargins(14, 8, 14, 10)
+        cl.setSpacing(6)
+        seekrow = QHBoxLayout()
+        self.time_lbl = QLabel("0:00")
+        self.time_lbl.setObjectName("muted")
+        self.dur_lbl = QLabel("0:00")
+        self.dur_lbl.setObjectName("muted")
+        self.seek = QSlider(Qt.Orientation.Horizontal)
+        self.seek.setObjectName("seek")
+        self.seek.setRange(0, 1000)
+        self.seek.sliderReleased.connect(lambda: self.seek_to(self.seek.value() / 1000 * self.duration))
+        seekrow.addWidget(self.time_lbl)
+        seekrow.addWidget(self.seek, 1)
+        seekrow.addWidget(self.dur_lbl)
+        cl.addLayout(seekrow)
+
+        row = QHBoxLayout()
+        row.setSpacing(4)
+        for name, tip, fn in (("prev", "Previous line (A / ←)", self.prev_line),):
+            b = icon_button(name, tip, 17)
+            b.clicked.connect(fn)
+            row.addWidget(b)
+        self.play_btn = icon_button("play", "Play / pause (Space)", 18, cls="play")
+        self.play_btn.clicked.connect(self.toggle_play)
+        row.addWidget(self.play_btn)
+        for name, tip, fn in (("next", "Next line (D / →)", self.next_line), ("replay", "Replay line (S / ↓)", self.replay_line)):
+            b = icon_button(name, tip, 17)
+            b.clicked.connect(fn)
+            row.addWidget(b)
+        self.scene_lbl = QLabel("")
+        self.scene_lbl.setObjectName("faint")
+        row.addSpacing(10)
+        row.addWidget(self.scene_lbl)
+        row.addStretch()
+        self.offset_lbl = QLabel("")
+        self.offset_lbl.setObjectName("faint")
+        row.addWidget(self.offset_lbl)
+        self.vol_btn = icon_button("volume", "Mute (V)", 16)
+        self.vol_btn.clicked.connect(self.toggle_mute)
+        row.addWidget(self.vol_btn)
+        self.volume = QSlider(Qt.Orientation.Horizontal)
+        self.volume.setRange(0, 125)
+        self.volume.setFixedWidth(100)
+        self.volume.setValue(int(self.settings.get("volume", 100)))
+        self.volume.valueChanged.connect(self._volume_changed)
+        row.addWidget(self.volume)
+        self.speed = QComboBox()
+        self.speed.addItems(["0.5×", "0.75×", "0.9×", "1×", "1.1×", "1.25×", "1.5×"])
+        self.speed.setCurrentText("1×")
+        self.speed.setToolTip("Playback speed (- / +)")
+        self.speed.currentTextChanged.connect(lambda t: self.mp and self.mp.set_rate(float(t[:-1])))
+        row.addWidget(self.speed)
+        fs = icon_button("fullscreen", "Full screen (F11)", 15)
+        fs.clicked.connect(self.app.toggle_fullscreen)
+        row.addWidget(fs)
+        cl.addLayout(row)
+
+        chips = QHBoxLayout()
+        chips.setSpacing(6)
+        self.chips = {}
+        for key, label, tip in (("furigana", "Furigana", "Readings over kanji (F)"),
+                                ("match", "Colour match", "Same colour for a Japanese word and its English (M)"),
+                                ("speak_on_hover", "Speak", "Pronounce a word when you hover it (K)"),
+                                ("pause_on_hover", "Hover pause", "Pause while the mouse is on the subtitles"),
+                                ("auto_pause", "Auto-pause", "Pause after every line (Q)"),
+                                ("scene_gate", "Scene Gate", "Learn each scene's words before it plays (G)"),
+                                ("grammar_panel", "Grammar", "Grammar notes for the current line (N)")):
+            c = QToolButton()
+            c.setText(label)
+            c.setToolTip(tip)
+            c.setCheckable(True)
+            c.setChecked(bool(self.opt(key)))
+            c.setProperty("class", "chip")
+            c.setCursor(Qt.CursorShape.PointingHandCursor)
+            c.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            c.toggled.connect(lambda on, key=key: self.set_opt(key, on))
+            chips.addWidget(c)
+            self.chips[key] = c
+        chips.addStretch()
+        en = QLabel("English")
+        en.setObjectName("faint")
+        chips.addWidget(en)
+        self.native_mode = QComboBox()
+        self.native_mode.addItems(["show", "hover", "hide"])
+        self.native_mode.setCurrentText(self.opt("native_mode"))
+        self.native_mode.setToolTip("English line: always shown, revealed on hover (E), or hidden")
+        self.native_mode.currentTextChanged.connect(lambda t: self.set_opt("native_mode", t))
+        chips.addWidget(self.native_mode)
+        cl.addLayout(chips)
+        left.addWidget(controls)
+
+        side = QFrame()
+        side.setObjectName("sidebar")
+        side.setFixedWidth(370)
+        sl = QVBoxLayout(side)
+        sl.setContentsMargins(12, 12, 12, 12)
+        self.info_lbl = QLabel("")
+        self.info_lbl.setObjectName("faint")
+        self.info_lbl.setWordWrap(True)
+        sl.addWidget(self.info_lbl)
+        self.side_tabs = QTabWidget()
+        self.side_tabs.tabBar().setExpanding(False)
+        self.side_tabs.setDocumentMode(True)
+        self.transcript = QTreeWidget()
+        self.transcript.setHeaderHidden(True)
+        self.transcript.setColumnCount(2)
+        self.transcript.setRootIsDecorated(False)
+        self.transcript.setColumnWidth(0, 52)
+        self.transcript.setWordWrap(True)
+        self.transcript.itemDoubleClicked.connect(self._transcript_click)
+        self.side_tabs.addTab(self.transcript, "Transcript")
+        gw = QWidget()
+        gl = QVBoxLayout(gw)
+        gl.setContentsMargins(0, 8, 0, 0)
+        self.grammar_view = QTextBrowser()
+        self.grammar_view.setOpenExternalLinks(False)
+        self.grammar_view.setStyleSheet("QTextBrowser { border: none; background: transparent; }")
+        gl.addWidget(self.grammar_view, 1)
+        self.explain_btn = QPushButton("Explain this line with Claude")
+        self.explain_btn.clicked.connect(self._explain_line)
+        gl.addWidget(self.explain_btn)
+        self.side_tabs.addTab(gw, "Grammar")
+        self.side_tabs.setCurrentIndex(1 if self.opt("grammar_panel") else 0)
+        self.side_tabs.currentChanged.connect(lambda i: self.set_opt("grammar_panel", i == 1)
+                                              if (i == 1) != bool(self.opt("grammar_panel")) else None)
+        sl.addWidget(self.side_tabs, 1)
+        root.addWidget(side)
+
+        for keys, fn in (("Space", self.toggle_play), ("A", self.prev_line), ("Left", self.prev_line),
+                         ("D", self.next_line), ("Right", self.next_line), ("S", self.replay_line),
+                         ("Down", self.replay_line), ("E", self._toggle_reveal), ("V", self.toggle_mute),
+                         ("F", lambda: self._flip("furigana")), ("M", lambda: self._flip("match")),
+                         ("K", lambda: self._flip("speak_on_hover")), ("Q", lambda: self._flip("auto_pause")),
+                         ("G", lambda: self._flip("scene_gate")), ("N", lambda: self._flip("grammar_panel")),
+                         ("[", lambda: self.nudge("tl", -100)), ("]", lambda: self.nudge("tl", 100)),
+                         ("{", lambda: self.nudge("nl", -100)), ("}", lambda: self.nudge("nl", 100)),
+                         ("-", lambda: self.step_rate(-1)), ("=", lambda: self.step_rate(1)), ("+", lambda: self.step_rate(1))):
+            QShortcut(QKeySequence(keys), self, activated=fn, context=Qt.ShortcutContext.WidgetWithChildrenShortcut)
+
+    def _flip(self, key):
+        self.set_opt(key, not self.opt(key))
+
+    # ---------------------------------------------------------------------------- VLC
+
+    def _init_vlc(self):
+        try:
+            import vlc
+
+            args = ["--no-sub-autodetect-file", "--no-video-title-show", "--quiet", "--no-spu", "--no-osd"]
+            if os.environ.get("DUALSUB_NO_AUDIO"):
+                args.append("--aout=adummy")
+            self.vlc = vlc.Instance(*args)
+            self.mp = self.vlc.media_player_new()
+            self.mp.video_set_mouse_input(False)
+            self.mp.video_set_key_input(False)
+        except Exception as e:
+            self.vlc = self.mp = None
+            self.placeholder.setText(f"VLC not available: {e}\nInstall VLC (64-bit) and pip install python-vlc")
+
+    def load(self, video: str, target: Track | None, native: Track | None, start_ms: int = 0):
+        self.video, self.target, self.native = video, target, native
+        self.offsets = {"tl": 0, "nl": 0}
+        self.paused_for_cue = None
+        self.statuses = self.study.statuses()
+        self.tl_cues = sorted(target.cues, key=lambda c: c.start) if target else []
+        self.nl_cues = sorted(native.cues, key=lambda c: c.start) if native else []
+        self.tl_starts = [c.start for c in self.tl_cues]
+        self.nl_starts = [c.start for c in self.nl_cues]
+        streams, duration = media.probe(video)
+        self.duration = int(duration * 1000)
+        self.dur_lbl.setText(fmt_ms(self.duration))
+        self.audio_stream = media.pick_audio(streams, self.tl_lang)
+        self.scene_list = scenes.split_scenes(target.cues if target else [], self.duration)
+        self.unlocked = self.study.unlocked(video_key(video))
+        self.scene_vocab = {}
+        self._fill_transcript()
+        self._update_info()
+        self.placeholder.hide()
+        if self.mp is not None:
+            m = self.vlc.media_new(video)
+            m.add_option(":sub-track=-1")
+            self.mp.set_media(m)
+            self.mp.set_hwnd(int(self.video_frame.winId()))
+            self.mp.play()
+            QTimer.singleShot(400, lambda: self._after_start(start_ms))
+        threading.Thread(target=self._find_cuts, args=(video,), daemon=True).start()
+
+    def _after_start(self, start_ms):
+        if self.mp is None:
+            return
+        self.mp.video_set_spu(-1)
+        self._select_audio()
+        self.mp.audio_set_mute(False)
+        self.mp.audio_set_volume(self.volume.value())
+        if start_ms:
+            self.seek_to(start_ms)
+        self.mp.set_rate(float(self.speed.currentText()[:-1]))
+
+    def _select_audio(self):
+        try:
+            tracks = self.mp.audio_get_track_description() or []
+        except Exception:
+            return
+        tracks = [(i, (n.decode("utf-8", "replace") if isinstance(n, bytes) else n)) for i, n in tracks if i >= 0]
+        for i, name in tracks:
+            if any(k in name.lower() for k in ("japanese", "jpn", "日本語")):
+                self.mp.audio_set_track(i)
+                return
+        if self.audio_stream is not None and self.audio_stream.type_index < len(tracks):
+            self.mp.audio_set_track(tracks[self.audio_stream.type_index][0])
+
+    def _find_cuts(self, video):
+        cache = Path(self.app.cache_path("cuts", video_key(video) + ".txt"))
+        if cache.exists():
+            cuts = [int(x) for x in cache.read_text().split()]
+        else:
+            cuts = scenes.detect_cuts(video)
+            cache.parent.mkdir(exist_ok=True)
+            cache.write_text(" ".join(map(str, cuts)))
+        if video == self.video and cuts:
+            self.app.call(lambda: self._apply_cuts(cuts))
+
+    def _apply_cuts(self, cuts):
+        if not self.target:
+            return
+        before = [(s.start, s.end) for s in self.scene_list]
+        self.scene_list = scenes.split_scenes(self.target.cues, self.duration, cuts)
+        if [(s.start, s.end) for s in self.scene_list] != before:
+            self.scene_vocab = {}
+            self._fill_transcript()
+
+    # ----------------------------------------------------------------------- controls
+
+    def now(self) -> int:
+        return self.clock.now()
+
+    def toggle_play(self):
+        if self.mp is None or not self.video:
+            return
+        if self.mp.is_playing():
+            self.mp.pause()
+            self.paused_by_hover = False
+        else:
+            if self._gate_needed(self.now()):
+                return
+            self.paused_for_cue = None
+            self.mp.play()
+
+    def seek_to(self, ms):
+        if self.mp is None:
+            return
+        ms = max(0, int(ms))
+        locked = self._first_locked_scene()
+        if locked is not None and ms >= self.scene_list[locked].start:
+            ms = self.scene_list[locked].start
+        self.mp.set_time(ms)
+        self.clock.jump(ms)
+        self.paused_for_cue = None
+        self._render(force=True)
+
+    def _cue_at(self, cues, starts, t, offset):
+        i = bisect.bisect_right(starts, t - offset) - 1
+        out = []
+        j = i
+        while j >= 0 and j > i - 6:
+            c = cues[j]
+            if c.start + offset <= t < c.end + offset:
+                out.append(c)
+            j -= 1
+        return list(reversed(out))
+
+    def _recent(self, cues, starts, t, offset, within_ms=5000):
+        i = bisect.bisect_right(starts, t - offset) - 1
+        while i >= 0 and cues[i].kind == "sign":
+            i -= 1
+        if i >= 0 and t - (cues[i].end + offset) <= within_ms:
+            return [cues[i]]
+        return []
+
+    def _line_starts(self):
+        cues = self.tl_cues or self.nl_cues
+        off = self.offsets["tl"] if self.tl_cues else self.offsets["nl"]
+        return [c.start + off for c in cues if c.kind == "dialogue"]
+
+    def prev_line(self):
+        starts = self._line_starts()
+        i = bisect.bisect_left(starts, self.now() - 1500) - 1
+        if i >= 0:
+            self.seek_to(starts[i] - 150)
+
+    def next_line(self):
+        starts = self._line_starts()
+        i = bisect.bisect_right(starts, self.now() + 200)
+        if i < len(starts):
+            self.seek_to(starts[i] - 150)
+
+    def replay_line(self):
+        t = self.now()
+        cur = self._cue_at(self.tl_cues, self.tl_starts, t, self.offsets["tl"])
+        if cur:
+            self.seek_to(cur[0].start + self.offsets["tl"] - 150)
+        else:
+            self.prev_line()
+        if self.mp and not self.mp.is_playing():
+            self.mp.play()
+
+    def _toggle_reveal(self):
+        self.subs.reveal = not self.subs.reveal
+        self.subs.update()
+
+    def nudge(self, which, ms):
+        self.offsets[which] += ms
+        self.offset_lbl.setText(f"JP {self.offsets['tl']:+d} ms · EN {self.offsets['nl']:+d} ms")
+        self._render(force=True)
+
+    def step_rate(self, d):
+        i = max(0, min(self.speed.count() - 1, self.speed.currentIndex() + d))
+        self.speed.setCurrentIndex(i)
+
+    def _volume_changed(self, v):
+        if self.mp is not None:
+            self.mp.audio_set_mute(False)
+            self.mp.audio_set_volume(int(v))
+        self.vol_btn.setIcon(T.glyph("mute" if v == 0 else "volume", 16))
+        self.settings["volume"] = int(v)
+
+    def toggle_mute(self):
+        if self.mp is None:
+            return
+        muted = not self.mp.audio_get_mute()
+        self.mp.audio_set_mute(muted)
+        self.vol_btn.setIcon(T.glyph("mute" if muted else "volume", 16))
+
+    def _transcript_click(self, item, col):
+        ms = item.data(0, Qt.ItemDataRole.UserRole)
+        if ms is not None:
+            self.seek_to(ms + self.offsets["tl"] - 150)
+
+    # ------------------------------------------------------------------------- the loop
+
+    def _tick(self):
+        if self.mp is None or not self.video:
+            return
+        playing = bool(self.mp.is_playing())
+        self.clock.update(self.mp.get_time(), playing, self.mp.get_rate())
+        t = self.now()
+        if playing != getattr(self, "_shown_playing", None):
+            self._shown_playing = playing
+            self.play_btn.setIcon(T.glyph("pause" if playing else "play", 18, "#0b0d12"))
+        if self.duration and not self.seek.isSliderDown():
+            self.seek.blockSignals(True)
+            self.seek.setValue(int(t / self.duration * 1000))
+            self.seek.blockSignals(False)
+        self.time_lbl.setText(fmt_ms(t))
+        if playing and self._gate_needed(t):
+            return
+        if playing and self.opt("auto_pause"):
+            cur = self.current_tl
+            if cur is not None and cur is not self.paused_for_cue and t >= cur.end + self.offsets["tl"] - 40:
+                self.mp.set_pause(1)
+                self.paused_for_cue = cur
+        self._render()
+
+    def _render(self, force=False):
+        t = self.now()
+        tl = [c for c in self._cue_at(self.tl_cues, self.tl_starts, t, self.offsets["tl"]) if c.kind != "sign"]
+        nl = [c for c in self._cue_at(self.nl_cues, self.nl_starts, t, self.offsets["nl"]) if c.kind != "sign"]
+        if self.mp is not None and not self.mp.is_playing():
+            tl = tl or self._recent(self.tl_cues, self.tl_starts, t, self.offsets["tl"])
+            nl = nl or self._recent(self.nl_cues, self.nl_starts, t, self.offsets["nl"])
+        if tl:
+            self.current_tl = tl[-1]
+        scene = self._scene_index(t)
+        key = (tuple(id(c) for c in tl), tuple(id(c) for c in nl), scene)
+        if key == self._last_key and not force:
+            return
+        self._last_key = key
+        self._scene_now = scene
+        self.subs.show_lines(tl, nl)
+        if self.card is not None:
+            self.card.close_card()
+        self._draw_legend(scene)
+        self._highlight_transcript(tl)
+        self.scene_lbl.setText(f"Scene {scene + 1} / {len(self.scene_list)}" if scene is not None and self.scene_list else "")
+        self._update_grammar(tl, " ".join(c.text.replace("\n", " ") for c in nl))
+
+    @lru_cache(maxsize=4096)
+    def analyze(self, text: str):
+        return nlp.words(text, dictmod.shared())
+
+    def vocab_colors(self) -> dict[str, str]:
+        scene = getattr(self, "_scene_now", None)
+        if scene is None or not self.opt("scene_gate"):
+            return {}
+        return {v.lemma: v.color for v in self.scene_vocab.get(scene, [])}
+
+    def _draw_legend(self, scene):
+        while self.legend_lay.count():
+            item = self.legend_lay.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        if scene is None or not self.opt("scene_gate"):
+            return
+        for v in self.scene_vocab.get(scene, []):
+            lab = QLabel(f"<span style='color:{v.color}; font-family:\"{Fonts.jp}\"; font-weight:700'>{v.lemma}</span>"
+                         f" <span style='color:{T.FAINT}'>{v.meaning.split(';')[0][:26]}</span>")
+            self.legend_lay.addWidget(lab)
+        self.legend_lay.addStretch()
+
+    # ------------------------------------------------------------------------- hovering
+
+    def _hover_word(self, w, cue, rect):
+        if self.card is not None:
+            self.card.close_card()
+        self._pending = (w, cue, rect)
+        QTimer.singleShot(320, lambda w=w: self._show_card(w))
+
+    def _show_card(self, w):
+        pend = getattr(self, "_pending", None)
+        if not pend or pend[0] is not w or self.subs.hover_word is not w:
+            return
+        _, cue, rect = pend
+        self.card = WordCard(self, w, cue, rect)
+        self.card.show()
+        if self.opt("speak_on_hover"):
+            from .. import tts
+
+            tts.speaker().say(w.reading or w.text)
+
+    def _unhover_word(self):
+        self._pending = None
+
+    def _click_word(self, w, cue, gpos):
+        if self.card is not None:
+            self.card.close_card()
+        if self.mp and self.mp.is_playing():
+            self.mp.set_pause(1)
+        self.popup = LookupPopup(self, w, cue, gpos)
+        self.popup.show()
+
+    def _hover_pause(self):
+        if not self.opt("pause_on_hover") or self.mp is None or self.paused_by_hover or not self.mp.is_playing():
+            return
+        self.mp.set_pause(1)
+        self.paused_by_hover = True
+        QTimer.singleShot(120, self._hover_resume_check)
+
+    def _hover_resume_check(self):
+        if not self.paused_by_hover:
+            return
+        pos = QCursor.pos()
+        over_subs = self.subs.rect().contains(self.subs.mapFromGlobal(pos))
+        over_card = self.card is not None and self.card.over()
+        popup_open = self.popup is not None and self.popup.isVisible()
+        if over_subs or over_card or popup_open or self.gate_open:
+            QTimer.singleShot(120, self._hover_resume_check)
+            return
+        self.paused_by_hover = False
+        if self.mp is not None and not self.mp.is_playing():
+            self.mp.play()
+
+    def set_status(self, lemma, status):
+        self.study.set_status(lemma, status)
+        self.statuses[lemma] = status
+        self.subs.update()
+
+    def add_card(self, lemma, reading, meaning, cue: Cue, quiet=False) -> str:
+        tag = "mt" if cue.mt else ("asr" if cue.style == "ASR" else "")
+        if cue.mt and not self.settings["mine_from_mt"]:
+            return "Not added: this line is machine translated"
+        video, start, end = self.video, cue.start + self.offsets["tl"], cue.end + self.offsets["tl"]
+        stem = f"ds_{video_key(video)}_{start}"
+        media_dir = self.study.media_dir()
+        audio, image = media_dir / f"{stem}.mp3", media_dir / f"{stem}.jpg"
+        card_id = self.study.add_card(lemma, reading, meaning, cue.text.replace("\n", " "), self.native_for(cue),
+                                      video, start, end, str(audio), str(image), tag)
+
+        def work():
+            media.extract_clip(video, start, end, audio, self.audio_stream)
+            media.extract_frame(video, (start + end) // 2, image)
+
+        threading.Thread(target=work, daemon=True).start()
+        if not quiet:
+            self.app.status(f"Card added: {lemma}")
+        return f"Added card #{card_id}"
+
+    def native_for(self, cue: Cue) -> str:
+        best, best_ov = "", 0
+        for c in self.nl_cues:
+            ov = min(c.end, cue.end) - max(c.start, cue.start)
+            if ov > best_ov:
+                best, best_ov = c.text, ov
+        return best
+
+    # ------------------------------------------------------------------------- sidebar
+
+    def _fill_transcript(self):
+        tv = self.transcript
+        tv.clear()
+        self._items = {}
+        if not self.target:
+            return
+        gate = self.opt("scene_gate") and dictmod.shared() is not None
+        for s in self.scene_list:
+            locked = gate and s.index not in self.unlocked
+            head = QTreeWidgetItem(["", f"Scene {s.index + 1}" + ("   🔒" if locked else "")])
+            head.setForeground(1, QColor(T.ACCENT if not locked else T.FAINT))
+            head.setFont(1, font(Fonts.ui, 12, QFont.Weight.DemiBold))
+            head.setData(0, Qt.ItemDataRole.UserRole, s.start)
+            tv.addTopLevelItem(head)
+            if locked:
+                continue
+            for c in s.cues:
+                if c.kind == "sign":
+                    continue
+                it = QTreeWidgetItem([fmt_ms(c.start), c.text.replace("\n", " ")])
+                it.setData(0, Qt.ItemDataRole.UserRole, c.start)
+                it.setForeground(0, QColor(T.FAINT))
+                it.setFont(1, font(Fonts.jp, 14))
+                if c.mt:
+                    it.setForeground(1, QColor(T.MT))
+                tv.addTopLevelItem(it)
+                self._items[id(c)] = it
+
+    def _highlight_transcript(self, tl):
+        if tl and id(tl[-1]) in getattr(self, "_items", {}):
+            it = self._items[id(tl[-1])]
+            self.transcript.setCurrentItem(it)
+            self.transcript.scrollToItem(it)
+
+    def _update_info(self):
+        parts = []
+        if self.target:
+            parts.append(f"JP · {self.target.source}")
+        if self.native:
+            parts.append(f"EN · {self.native.source}")
+        if not dictmod.installed():
+            parts.append("Dictionary not installed: Settings → Download")
+        self.info_lbl.setText("\n".join(parts))
+
+    def _update_grammar(self, tl, native):
+        if not self.opt("grammar_panel") or not tl:
+            return
+        line = " ".join(c.text.replace("\n", " ") for c in tl)
+        if line == self._grammar_line:
+            return
+        self._grammar_line, self._grammar_native = line, native
+        pts = grammar.analyze(line)
+        palette = ["#3b3415", "#163a25", "#16304d", "#4a1d24", "#33204d", "#4a3016"]
+        marked = ""
+        last = 0
+        spans = sorted({(p.start, p.end, k) for k, p in enumerate(pts)})
+        for a, b, k in spans:
+            if a < last:
+                continue
+            marked += _esc(line[last:a]) + f"<span style='background:{palette[k % 6]}'>{_esc(line[a:b])}</span>"
+            last = b
+        marked += _esc(line[last:])
+        html = [f"<div style='font-family:\"{Fonts.jp}\"; font-size:20px; font-weight:700; margin-bottom:4px'>{marked}</div>"]
+        if native:
+            html.append(f"<div style='color:{T.MUTED}; margin-bottom:10px'>{_esc(native)}</div>")
+        for k, p in enumerate(pts):
+            seg = line[p.start:p.end]
+            name = p.name if p.name.startswith(seg) else f"{seg} · {p.name}"
+            html.append(f"<div style='margin-top:10px'><span style='background:{palette[k % 6]}; padding:2px 6px; "
+                        f"font-family:\"{Fonts.jp}\"; font-weight:700'>{_esc(name)}</span>"
+                        f" <span style='color:{T.FAINT}; font-size:11px'>{p.level}</span></div>"
+                        f"<div style='font-style:italic'>{_esc(p.meaning)}</div>"
+                        f"<div style='color:{T.MUTED}; font-size:12px'>{_esc(p.note)}</div>")
+        if not pts:
+            html.append(f"<p style='color:{T.FAINT}'>No grammar patterns recognised in this line.</p>")
+        html.append(f"<p style='color:{T.FAINT}; font-size:11px; margin-top:14px'>Hover a word for its breakdown; "
+                    f"click it for the dictionary and cards.</p>")
+        self.grammar_view.setHtml("".join(html))
+
+    def _explain_line(self):
+        line, native = self._grammar_line, getattr(self, "_grammar_native", "")
+        if not line:
+            return
+        self.grammar_view.append(f"<p style='color:{T.FAINT}'>Asking Claude…</p>")
+
+        def work():
+            try:
+                text = grammar.explain_with_claude(line, native, self.settings)
+            except Exception as e:
+                text = f"Couldn't get an explanation: {e}"
+            self.app.call(lambda: self._grammar_line == line and self.grammar_view.append(
+                f"<h4 style='color:{T.ACCENT}'>Claude</h4><div style='white-space:pre-wrap'>{_esc(text)}</div>"))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    # ---------------------------------------------------------------------------- gate
+
+    def _scene_index(self, t):
+        for s in self.scene_list:
+            if s.start <= t < s.end:
+                return s.index
+        return None
+
+    def _first_locked_scene(self):
+        if not self.opt("scene_gate") or dictmod.shared() is None:
+            return None
+        return next((s.index for s in self.scene_list if s.index not in self.unlocked), None)
+
+    def _gate_needed(self, t) -> bool:
+        if not self.opt("scene_gate") or self.gate_open or not self.scene_list or dictmod.shared() is None:
+            return False
+        idx = self._scene_index(t + 80)
+        if idx is None or idx in self.unlocked:
+            if idx is not None:
+                self._ensure_vocab(idx)
+            return False
+        items = self._ensure_vocab(idx)
+        if not items:
+            self._unlock(idx)
+            return False
+        self.mp.set_pause(1)
+        scene = self.scene_list[idx]
+        if abs(t - scene.start) > 1500:
+            self.mp.set_time(scene.start)
+            self.clock.jump(scene.start)
+        self.gate_open = True
+        dlg = GateDialog(self, scene, items)
+        QTimer.singleShot(0, dlg.exec)
+        return True
+
+    def _ensure_vocab(self, idx):
+        if idx in self.scene_vocab:
+            return self.scene_vocab[idx]
+        d = dictmod.shared()
+        if d is None:
+            return []
+        already = {v.lemma for i, vs in self.scene_vocab.items() if i < idx for v in vs}
+        items = scenes.vocab_for_scene(self.scene_list[idx], d, self.statuses, int(self.settings["gate_words"]),
+                                       already, include_mt=bool(self.settings["mine_from_mt"]))
+        self.scene_vocab[idx] = items
+        return items
+
+    def _unlock(self, idx):
+        self.unlocked.add(idx)
+        self.study.unlock(video_key(self.video), idx)
+        self._fill_transcript()
+
+    def gate_finished(self, scene, passed, known):
+        self.gate_open = False
+        for lemma in known:
+            self.study.set_status(lemma, KNOWN)
+            self.statuses[lemma] = KNOWN
+        if passed:
+            self._unlock(scene.index)
+            for v in self.scene_vocab.get(scene.index, []):
+                if v.lemma in known:
+                    continue
+                if self.statuses.get(v.lemma, NEW) == NEW:
+                    self.study.set_status(v.lemma, LEARNING)
+                    self.statuses[v.lemma] = LEARNING
+                self.add_card(v.lemma, v.reading, v.meaning, v.example, quiet=True)
+            self._render(force=True)
+            if self.mp:
+                self.mp.play()
+
+
+def _esc(s: str) -> str:
+    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")

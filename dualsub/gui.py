@@ -757,6 +757,18 @@ class SettingsTab(ttk.Frame):
 
 
 def main(video: str | None = None, start_ms: int = 0, tab: str = ""):
+    """The Qt interface when PySide6 is installed (set DUALSUB_TK=1 for the classic Tk one)."""
+    if not os.environ.get("DUALSUB_TK"):
+        try:
+            from .qt.app import main as qt_main
+        except ImportError:
+            qt_main = None
+        if qt_main is not None:
+            return qt_main(video, start_ms, tab)
+    tk_main(video, start_ms, tab)
+
+
+def tk_main(video: str | None = None, start_ms: int = 0, tab: str = ""):
     if sys.platform == "win32":
         try:
             import ctypes

@@ -8,7 +8,7 @@ other track. Then you watch with them in a study player, in VLC, or in the brows
 python -m pip install -e .            # from this folder
 python -m pip install faster-whisper  # optional: Japanese speech recognition (GPU recommended)
 python -m pip install anthropic       # optional: Claude translation
-python -m dualsub                     # opens the app
+python -m dualsub                     # opens the app (Qt interface; DUALSUB_TK=1 for the classic Tk one)
 ```
 
 ## Pieces

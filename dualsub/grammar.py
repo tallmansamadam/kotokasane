@@ -313,6 +313,12 @@ def analyze(line: str) -> list[Point]:
                     add("te-" + helper, label, meaning, f"{t.base} contains the te-form + {helper} pattern",
                         i, i, "N4")
 
+    # Kansai-ben first, so its particles (やない's や) aren't explained as standard ones
+    for pat, name, note in KANSAI:
+        for m in re.finditer(pat, text):
+            if not any(p.key == "ks-" + name and p.start == m.start() for p in pts):
+                pts.append(Point("ks-" + name, name, "Kansai-ben", note, m.start(), m.end(), "Kansai"))
+
     # case particles: the first of each kind in the line
     seen_particles = set()
     for i, t in enumerate(toks):
@@ -340,10 +346,6 @@ def analyze(line: str) -> list[Point]:
             g = FINAL_PARTICLES[t.surface]
             add("fp-" + t.surface, f"〜{t.surface} (sentence-final)", *g, i, i, "N5")
 
-    for pat, name, note in KANSAI:
-        for m in re.finditer(pat, text):
-            if not any(p.key == "ks-" + name and p.start == m.start() for p in pts):
-                pts.append(Point("ks-" + name, name, "Kansai-ben", note, m.start(), m.end(), "Kansai"))
 
     pts.sort(key=lambda p: (p.start, -p.end))
     return pts
