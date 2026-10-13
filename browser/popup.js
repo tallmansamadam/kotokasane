@@ -25,7 +25,7 @@ async function refresh() {
   }
   $("otl").textContent = st.offsets.tl;
   $("onl").textContent = st.offsets.nl;
-  for (const k of ["show", "furigana", "match", "pauseOnHover", "autoPause", "hideSite"]) $(k).checked = !!st.opts[k];
+  for (const k of ["show", "furigana", "match", "speak", "pauseOnHover", "autoPause", "hideSite"]) $(k).checked = !!st.opts[k];
   $("nativeMode").value = st.opts.nativeMode;
   if (!$("title").value) { $("title").value = st.guess.title || ""; $("episode").value = st.guess.episode || ""; }
 }
@@ -42,7 +42,7 @@ async function init() {
 for (const slot of ["tl", "nl"]) {
   $(slot).addEventListener("change", (e) => toTab({ type: "assign", slot, id: Number(e.target.value) || null }));
 }
-for (const k of ["show", "furigana", "match", "pauseOnHover", "autoPause", "hideSite"]) {
+for (const k of ["show", "furigana", "match", "speak", "pauseOnHover", "autoPause", "hideSite"]) {
   $(k).addEventListener("change", (e) => toTab({ type: "opts", opts: { [k]: e.target.checked } }));
 }
 $("nativeMode").addEventListener("change", (e) => toTab({ type: "opts", opts: { nativeMode: e.target.value } }));

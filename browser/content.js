@@ -8,7 +8,7 @@
     tracks: [],          // {id, label, lang, cues, source}
     tl: null, nl: null,  // assigned track ids
     offsets: { tl: 0, nl: 0 },
-    opts: { show: true, furigana: true, match: true, nativeMode: "show", hideSite: false, pauseOnHover: true, autoPause: false },
+    opts: { show: true, furigana: true, match: true, speak: true, nativeMode: "show", hideSite: false, pauseOnHover: true, autoPause: false },
     server: false,
   };
   let video = null;
@@ -257,7 +257,20 @@
     card = cardFor = null;
   }
 
+  function speak(text) {
+    if (!state.opts.speak || !window.speechSynthesis || !text) return;
+    speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = "ja-JP";
+    const voices = speechSynthesis.getVoices().filter((v) => v.lang && v.lang.toLowerCase().startsWith("ja"));
+    // prefer the natural-sounding online voices Edge/Chrome offer
+    u.voice = voices.find((v) => /natural|online|google/i.test(v.name)) || voices[0] || null;
+    u.rate = 0.9;
+    speechSynthesis.speak(u);
+  }
+
   async function showCard(w, span) {
+    speak(w.reading || w.text);
     let info = infoCache.get(w.lemma);
     if (!info) {
       info = await server("/wordinfo", { lemma: w.lemma, reading: w.lemma_reading });
@@ -454,6 +467,7 @@
     if (k === "KeyJ") { state.opts.show = !state.opts.show; showToast(state.opts.show ? "Subtitles on" : "Subtitles off"); }
     else if (k === "KeyE") { state.opts.nativeMode = { show: "hover", hover: "hide", hide: "show" }[state.opts.nativeMode]; showToast("English: " + state.opts.nativeMode); }
     else if (k === "KeyF") { state.opts.furigana = !state.opts.furigana; }
+    else if (k === "KeyK") { state.opts.speak = !state.opts.speak; showToast("Pronounce on hover " + (state.opts.speak ? "on" : "off")); }
     else if (k === "KeyM") { state.opts.match = !state.opts.match; showToast("Colour matching " + (state.opts.match ? "on" : "off")); }
     else if (k === "KeyP") { state.opts.autoPause = !state.opts.autoPause; showToast("Auto-pause " + (state.opts.autoPause ? "on" : "off")); }
     else if (k === "BracketLeft" || k === "BracketRight") {

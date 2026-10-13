@@ -137,6 +137,7 @@ class PlayerTab(ttk.Frame):
         self.canvas = tk.Canvas(left, bg=BG, height=150, highlightthickness=0)
         self.canvas.grid(row=1, column=0, sticky="ew")
         self.canvas.bind("<Configure>", lambda e: self._render(force=True))
+        self.canvas.bind("<Enter>", lambda e: self._hover_pause())
         self.legend = tk.Frame(left, bg=BG)
         self.legend.grid(row=2, column=0, sticky="ew")
 
@@ -174,7 +175,11 @@ class PlayerTab(ttk.Frame):
         self.var_rate = tk.StringVar(value="1.0")
         self.var_match = tk.BooleanVar(value=bool(self.settings.get("match_colors", True)))
         self.var_grammar = tk.BooleanVar(value=bool(self.settings.get("grammar_panel", False)))
-        for text, var, tip in (("Grammar", self.var_grammar, "Grammar notes for the current line in the sidebar (N)"),
+        self.var_speak = tk.BooleanVar(value=bool(self.settings.get("speak_on_hover", True)))
+        self.var_hoverpause = tk.BooleanVar(value=bool(self.settings.get("pause_on_hover", True)))
+        for text, var, tip in (("Speak", self.var_speak, "Pronounce a word when you hover it (K)"),
+                               ("Hover pause", self.var_hoverpause, "Pause while the mouse is over the subtitles"),
+                               ("Grammar", self.var_grammar, "Grammar notes for the current line in the sidebar (N)"),
                                ("Match", self.var_match, "Colour each Japanese word and its English counterpart alike (M)"),
                                ("Gate", self.var_gate, "Scene Gate: drill new words before each scene (G)"),
                                ("Auto-pause", self.var_autopause, "Pause at the end of every line (Q)"),
@@ -193,6 +198,14 @@ class PlayerTab(ttk.Frame):
         _Tip(sp, "Playback speed ( - / + )")
         self.offset_lbl = tk.Label(row, text="", bg=PANEL, fg=DIM, font=("Segoe UI", 9))
         self.offset_lbl.pack(side="right", padx=6)
+        self.var_volume = tk.IntVar(value=int(self.settings.get("volume", 100)))
+        self.vol_btn = tk.Button(row, text="🔊", command=self.toggle_mute, bg=PANEL, fg=FG, relief="flat",
+                                 activebackground="#2a2f3a", activeforeground=FG, font=("Segoe UI Emoji", 10))
+        self.vol_btn.pack(side="left", padx=(12, 0))
+        _Tip(self.vol_btn, "Mute (V)")
+        vol = ttk.Scale(row, from_=0, to=125, variable=self.var_volume, length=90, command=self._volume_changed)
+        vol.pack(side="left")
+        _Tip(vol, "Volume")
 
         side = tk.Frame(self, bg=PANEL, width=350)
         side.grid(row=0, column=1, sticky="ns")
@@ -260,11 +273,13 @@ class PlayerTab(ttk.Frame):
         for s in ("<s>", "<Down>"):
             k(s, self.replay_line)
         k("<e>", self.toggle_reveal)
+        k("<v>", self.toggle_mute)
         k("<f>", lambda: (self.var_furi.set(not self.var_furi.get()), self._options_changed()))
         k("<q>", lambda: (self.var_autopause.set(not self.var_autopause.get()), self._options_changed()))
         k("<g>", lambda: (self.var_gate.set(not self.var_gate.get()), self._options_changed()))
         k("<n>", lambda: (self.var_grammar.set(not self.var_grammar.get()), self._options_changed()))
         k("<m>", lambda: (self.var_match.set(not self.var_match.get()), self._options_changed()))
+        k("<k>", lambda: (self.var_speak.set(not self.var_speak.get()), self._options_changed()))
         k("<bracketleft>", lambda: self.nudge("tl", -100))
         k("<bracketright>", lambda: self.nudge("tl", 100))
         k("<braceleft>", lambda: self.nudge("nl", -100))
@@ -280,8 +295,10 @@ class PlayerTab(ttk.Frame):
         try:
             import vlc
 
-            self.vlc = vlc.Instance("--no-sub-autodetect-file", "--no-video-title-show", "--quiet",
-                                    "--no-spu", "--no-osd")
+            args = ["--no-sub-autodetect-file", "--no-video-title-show", "--quiet", "--no-spu", "--no-osd"]
+            if os.environ.get("DUALSUB_NO_AUDIO"):  # automated screenshots: don't touch the user's audio
+                args.append("--aout=adummy")
+            self.vlc = vlc.Instance(*args)
             self.mp = self.vlc.media_player_new()
             self.mp.video_set_mouse_input(False)
             self.mp.video_set_key_input(False)
@@ -324,6 +341,8 @@ class PlayerTab(ttk.Frame):
             return
         self.mp.video_set_spu(-1)
         self._select_audio()
+        self.mp.audio_set_mute(False)
+        self.mp.audio_set_volume(int(self.var_volume.get()))
         if start_ms:
             self.seek_to(start_ms)
         self.mp.set_rate(float(self.var_rate.get()))
@@ -439,6 +458,21 @@ class PlayerTab(ttk.Frame):
         if self.mp and not self.mp.is_playing():
             self.mp.play()
 
+    def _volume_changed(self, _=None):
+        v = int(float(self.var_volume.get()))
+        if self.mp is not None:
+            self.mp.audio_set_mute(False)
+            self.mp.audio_set_volume(v)
+        self.vol_btn.configure(text="🔇" if v == 0 else "🔊")
+        self.settings["volume"] = v
+
+    def toggle_mute(self):
+        if self.mp is None:
+            return
+        muted = not self.mp.audio_get_mute()
+        self.mp.audio_set_mute(muted)
+        self.vol_btn.configure(text="🔇" if muted else "🔊")
+
     def toggle_reveal(self):
         self.reveal_native = not self.reveal_native
         self._render(force=True)
@@ -462,6 +496,8 @@ class PlayerTab(ttk.Frame):
         self.settings["scene_gate"] = self.var_gate.get()
         self.settings["match_colors"] = self.var_match.get()
         self.settings["grammar_panel"] = self.var_grammar.get()
+        self.settings["speak_on_hover"] = self.var_speak.get()
+        self.settings["pause_on_hover"] = self.var_hoverpause.get()
         self.settings.save()
         self.side_tabs.select(1 if self.var_grammar.get() else 0)
         self._fill_transcript()
@@ -688,6 +724,37 @@ class PlayerTab(ttk.Frame):
 
     _card = None
     _card_job = None
+    _paused_by_hover = False
+
+    def _pointer_over(self, widget) -> bool:
+        try:
+            x, y = widget.winfo_pointerxy()
+            return (widget.winfo_rootx() <= x < widget.winfo_rootx() + widget.winfo_width()
+                    and widget.winfo_rooty() <= y < widget.winfo_rooty() + widget.winfo_height())
+        except tk.TclError:
+            return False
+
+    def _hover_pause(self):
+        if not self.var_hoverpause.get() or self.mp is None or self._paused_by_hover:
+            return
+        if self.mp.is_playing():
+            self.mp.set_pause(1)
+            self._paused_by_hover = True
+            self.after(120, self._hover_resume_check)
+
+    def _hover_resume_check(self):
+        """Poll the pointer: resume once it's off the subtitles and off any card."""
+        if not self._paused_by_hover:
+            return
+        on_card = self._card is not None and self._card.winfo_exists() and self._pointer_over(self._card)
+        popup = getattr(self, "_popup", None)
+        popup_open = popup is not None and popup.winfo_exists()
+        if self._pointer_over(self.canvas) or on_card or popup_open or self.gate_open:
+            self.after(120, self._hover_resume_check)
+            return
+        self._paused_by_hover = False
+        if self.mp is not None and not self.mp.is_playing():
+            self.mp.play()
 
     def _hover_word(self, w, cue, box):
         self.canvas.configure(cursor="hand2")
@@ -703,7 +770,12 @@ class PlayerTab(ttk.Frame):
             self._hide_card()
             x = self.canvas.winfo_rootx() + box[0]
             y = self.canvas.winfo_rooty() + box[1]
-            self._card = WordCard(self, w, cue, x, y, box[3] - box[1])
+            word_box = (x, y, self.canvas.winfo_rootx() + box[2], self.canvas.winfo_rooty() + box[3])
+            self._card = WordCard(self, w, cue, x, y, box[3] - box[1], word_box)
+            if self.var_speak.get():
+                from . import tts
+
+                tts.speaker().say(w.reading or w.text)
 
         self._card_job = self.after(350, show)
 
@@ -933,7 +1005,8 @@ class PlayerTab(ttk.Frame):
     def show_lookup(self, w: nlp.Word, cue: Cue, event):
         if self.mp and self.mp.is_playing():
             self.mp.set_pause(1)
-        LookupPopup(self, w, cue, event.x_root, event.y_root)
+        self._hide_card()
+        self._popup = LookupPopup(self, w, cue, event.x_root, event.y_root)
 
     def set_status(self, lemma: str, status: str):
         self.study.set_status(lemma, status)
@@ -971,9 +1044,10 @@ class WordCard(tk.Toplevel):
 
     BG = "#fdfdfd"
 
-    def __init__(self, player: "PlayerTab", w: nlp.Word, cue: Cue, x: int, y: int, word_h: int):
+    def __init__(self, player: "PlayerTab", w: nlp.Word, cue: Cue, x: int, y: int, word_h: int,
+                 word_box: tuple[int, int, int, int] = (0, 0, 0, 0)):
         super().__init__(player)
-        self.player, self.word = player, w
+        self.player, self.word, self.word_box = player, w, word_box
         self.overrideredirect(True)
         self.attributes("-topmost", True)
         self.configure(bg=self.BG, highlightthickness=1, highlightbackground="#c8c8c8")
@@ -1052,8 +1126,6 @@ class WordCard(tk.Toplevel):
                     cv.create_text(42, 42, text=ch, font=("Yu Gothic UI", 40))
         tk.Label(self, text="click the word for word status and flashcards", bg=bg, fg="#aaa",
                  font=("Segoe UI", 8)).pack(anchor="e", padx=10, pady=(6, 6))
-        self.bind("<Enter>", lambda e: self.keep())
-        self.bind("<Leave>", lambda e: self.leave_soon())
         self.update_idletasks()
         sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
         cw, ch_ = self.winfo_width(), self.winfo_height()
@@ -1092,26 +1164,40 @@ class WordCard(tk.Toplevel):
 
         cv.after(200, step)
 
-    def keep(self):
-        if self._leave_job:
-            self.after_cancel(self._leave_job)
-            self._leave_job = None
+        self._away = 0
+        self.after(150, self._watch)
 
-    def leave_soon(self):
-        self.keep()
-        self._leave_job = self.after(250, self._close)
-
-    def _close(self):
+    def _watch(self):
+        """Close once the pointer has been off both the word and this card for ~300 ms."""
+        if not self.winfo_exists():
+            return
         try:
             x, y = self.winfo_pointerxy()
-            if self.winfo_rootx() <= x <= self.winfo_rootx() + self.winfo_width() and \
-                    self.winfo_rooty() <= y <= self.winfo_rooty() + self.winfo_height():
-                return
+            on_card = (self.winfo_rootx() <= x < self.winfo_rootx() + self.winfo_width()
+                       and self.winfo_rooty() <= y < self.winfo_rooty() + self.winfo_height())
+            a, b, c, d = self.word_box
+            on_word = a <= x < c and b - 6 <= y < d + 6
         except tk.TclError:
-            pass
+            return
+        self._away = 0 if (on_card or on_word) else self._away + 1
+        if self._away >= 2:
+            self._close()
+            return
+        self.after(150, self._watch)
+
+    def keep(self):
+        self._away = 0
+
+    def leave_soon(self):
+        pass  # _watch decides
+
+    def _close(self):
         if self.player._card is self:
             self.player._card = None
-        self.destroy()
+        try:
+            self.destroy()
+        except tk.TclError:
+            pass
 
 
 class LookupPopup(tk.Toplevel):
