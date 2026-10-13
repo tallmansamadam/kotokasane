@@ -22,6 +22,7 @@ from ..config import VERSION, Settings, cache_dir, data_dir, handoff_dir
 from ..study import Study
 from . import theme as T
 from .player import PlayerPage
+from .processing import ProcessingView
 from .theme import Fonts, font
 
 VIDEO_EXTS = {".mkv", ".mp4", ".avi", ".m4v", ".webm", ".mov", ".ts", ".m2ts", ".wmv", ".flv"}
@@ -98,6 +99,9 @@ class MainWindow(QMainWindow):
             b.clicked.connect(lambda _=False, i=i: self.go(i))
             self.rail_group.addButton(b, i)
             rl.addWidget(b)
+        self.processing = ProcessingView()  # page 4, no rail button: shown while a video is prepared
+        self.processing.show_log.connect(lambda: self.go(1))
+        self.stack.addWidget(self.processing)
         rl.addStretch()
         open_btn = self._rail_button("open", "Open")
         open_btn.setToolTip("Open a video (Ctrl+O)")
@@ -147,7 +151,13 @@ class MainWindow(QMainWindow):
 
     def go(self, i: int):
         self.stack.setCurrentIndex(i)
-        self.rail_group.button(i).setChecked(True)
+        if self.rail_group.button(i):
+            self.rail_group.button(i).setChecked(True)
+        else:  # the processing page: no rail button lit
+            self.rail_group.setExclusive(False)
+            for b in self.rail_group.buttons():
+                b.setChecked(False)
+            self.rail_group.setExclusive(True)
         if i == 2:
             self.review.refresh()
         if i == 0:
@@ -184,7 +194,6 @@ class MainWindow(QMainWindow):
         if hit and hit.tracks and not extra:
             self.play(path, hit, start_ms)
             return
-        self.go(1)
         self.builder.run(path, extra=extra, then_play=True, start_ms=start_ms)
 
     def play(self, path, result: pipeline.BuildResult, start_ms=0):
@@ -348,7 +357,11 @@ class BuilderPage(QWidget):
             edit.setText(p)
 
     def write(self, msg: str):
-        self.win.call(lambda: self.log.appendPlainText(msg))
+        def show():
+            self.log.appendPlainText(msg)
+            if self.win.processing.timer.isActive():
+                self.win.processing.feed(msg)
+        self.win.call(show)
 
     def _start(self, determinate=False):
         self.busy = True
@@ -389,23 +402,35 @@ class BuilderPage(QWidget):
         except ValueError:
             pass
         self._start()
+        anim = self.win.processing
+        if then_play:  # opened/dropped a video: show the chainsaw pup instead of the form
+            self.win.go(4)
+            anim.start(f"Preparing {Path(video).name}")
+        else:
+            self.win.go(1)
+
+        def transcribing(f):
+            self.win.status(f"Transcribing… {int(f * 100)}%")
+            self.win.call(lambda: (anim.set_progress(f), setattr(anim, "status", f"Transcribing the Japanese audio… {int(f * 100)}%")))
 
         def work():
             try:
                 b = pipeline.Builder(s, log=self.write, online=self.online.isChecked())
-                b.progress = lambda f: self.win.status(f"Transcribing… {int(f * 100)}%")
+                b.progress = transcribing
                 res = b.build(video, query=query, extra_files=extra)
                 self.win.call(lambda: self._done(res, then_play, start_ms))
             except Exception as e:
                 import traceback
 
                 self.write(traceback.format_exc())
-                self.win.call(lambda: (self._stop(), self.summary.setText(f"Failed: {e}")))
+                self.win.call(lambda: (self._stop(), self.summary.setText(f"Failed: {e}"),
+                                       anim.fail(str(e)) if anim.timer.isActive() else None))
 
         threading.Thread(target=work, daemon=True).start()
 
     def _done(self, res, then_play, start_ms):
         self._stop()
+        self.win.processing.stop()
         self.result = res
         lines = []
         for lang, t in res.tracks.items():
@@ -418,6 +443,8 @@ class BuilderPage(QWidget):
         self.summary.setText("<br>".join(lines) or "No subtitles found.")
         if then_play and res.tracks:
             self.win.play(res.video, res, start_ms)
+        elif then_play:
+            self.win.go(1)  # nothing to play: show the log and summary
 
     def play(self):
         if self.result and self.result.tracks:

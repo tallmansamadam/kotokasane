@@ -70,3 +70,25 @@ def test_crowded_lines_shrink_instead_of_clipping(app):
     assert v.boxes and min(r.top() for r, _, _ in v.boxes) >= 0
     assert max(r.bottom() for r, _, _ in v.boxes) <= v.en_rect.top() + 4
     assert v.en_rect.top() < v.height()
+
+
+def test_processing_view_saws_through_log_lines(app):
+    from kotokasane.qt.processing import ProcessingView
+
+    v = ProcessingView()
+    v.resize(1200, 700)
+    v.show()
+    v.start("Preparing test.mkv")
+    v.feed("Searching kitsunekko…\nsecond line ignored")
+    assert v.status.startswith("Searching kitsunekko")
+    seen = set()
+    for _ in range(1500):
+        v._step()
+        seen.add(v.rows[-1]["text"])
+    assert "Searching kitsunekko…" in seen  # log lines become rows to cut
+    assert len(seen) >= 3  # it keeps going with filler lines once the log runs dry
+    v.grab()  # paints without error
+    v.fail("boom")
+    v.grab()
+    v.stop()
+    assert not v.timer.isActive()
