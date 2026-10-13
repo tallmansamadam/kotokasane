@@ -97,6 +97,16 @@ class SubtitleView(QWidget):
     def _row_h(self, fs) -> float:
         return QFontMetricsF(fs["ruby"]).height() + QFontMetricsF(fs["jp"]).height() + 2
 
+    _scaled_cache: dict = {}
+
+    def _scaled(self, scale: float) -> dict:
+        if scale not in self._scaled_cache:
+            self._scaled_cache[scale] = {
+                "jp": font(Fonts.jp, max(12, round(27 * scale)), QFont.Weight.Bold),
+                "ruby": font(Fonts.jp, max(8, round(12 * scale)), QFont.Weight.Medium),
+                "en": font(Fonts.ui, max(11, round(17 * scale)))}
+        return self._scaled_cache[scale]
+
     def _height(self) -> float:
         return self.PAD * 2 + self.JP_ROWS * self._row_h(self.f) + self.GAP + \
             self.EN_ROWS * (QFontMetricsF(self.f["en"]).height() + 3)
@@ -155,17 +165,42 @@ class SubtitleView(QWidget):
             if w.lemma in gate_colors:
                 word_colors[id(w)] = gate_colors[w.lemma]
 
+        mode = pl.opt("native_mode")
+        show_en = bool(self.nl) and mode != "hide"
+        en_text_shown = show_en and (mode == "show" or self.reveal)
+        H = self.height()
         jp_top = self.PAD
         jp_bottom = jp_top + self.JP_ROWS * self._row_h(self.f)
         en_top = jp_bottom + self.GAP
-        for fs in (self.f, self.fs):
-            rows = self._rows(fs, width)
-            row_h = self._row_h(fs)
-            if len(rows) * row_h <= jp_bottom - jp_top:
-                break
+
+        # Usual case: everything fits the standard slots, so lines always appear in the same place.
+        fs = self.f
+        rows = self._rows(fs, width)
+        en_font = self.f["en"]
+        en_rows = self._en_rows(native, width, en_font) if en_text_shown else []
+        row_h = self._row_h(fs)
+        en_lh = QFontMetricsF(en_font).height() + 3
+        if len(rows) <= self.JP_ROWS and len(en_rows) <= self.EN_ROWS:
+            jp_y = jp_bottom - len(rows) * row_h
+            en_y = en_top
+        else:
+            # Too much for the slots (two speakers at once, a long line): shrink until it all fits.
+            for scale in (0.92, 0.85, 0.78, 0.72, 0.66, 0.6, 0.55, 0.5):
+                fs = self._scaled(scale)
+                rows = self._rows(fs, width)
+                en_font = fs["en"]
+                en_rows = self._en_rows(native, width, en_font) if en_text_shown else []
+                row_h = self._row_h(fs)
+                en_lh = QFontMetricsF(en_font).height() + 3
+                en_block = (len(en_rows) if en_text_shown else (1 if show_en else 0)) * en_lh
+                total = len(rows) * row_h + (self.GAP if show_en else 0) + en_block
+                if total <= H - 2 * self.PAD:
+                    break
+            jp_y = (H - total) / 2
+            en_y = jp_y + len(rows) * row_h + self.GAP
         mj, mr = QFontMetricsF(fs["jp"]), QFontMetricsF(fs["ruby"])
         ruby_h = mr.height()
-        y = max(jp_top - row_h, jp_bottom - len(rows) * row_h)
+        y = jp_y
         for cue, row in rows:
             x = (width - sum(ww for _, ww in row)) / 2
             badge = "MT" if cue.mt else ("ASR" if cue.style == "ASR" else "")
@@ -176,19 +211,15 @@ class SubtitleView(QWidget):
                 x += ww
             y += row_h
 
-        mode = pl.opt("native_mode")
-        self.en_rect = QRectF(0, en_top - 2, width, self.height() - en_top)
-        if self.nl and mode != "hide":
-            if mode == "show" or self.reveal:
-                fnt = self.f["en"]
-                if len(self._en_rows(native, width, fnt)) > self.EN_ROWS:
-                    fnt = self.fs["en"]
+        self.en_rect = QRectF(0, en_y - 2, width, H - en_y)
+        if show_en:
+            if en_text_shown:
                 fg = QColor(T.MT if any(c.mt for c in self.nl) else "#d9dce4")
-                self._english(p, native, en_spans, en_top, width, fnt, fg)
+                self._english(p, native, en_spans, en_y, width, en_font, fg)
             else:
                 m = QFontMetricsF(self.f["en"])
                 w = min(width - 80, m.horizontalAdvance(native) + 24)
-                r = QRectF((width - w) / 2, en_top, w, m.height() + 6)
+                r = QRectF((width - w) / 2, en_y, w, m.height() + 6)
                 p.setPen(Qt.PenStyle.NoPen)
                 p.setBrush(QColor(T.RAISED))
                 p.drawRoundedRect(r, 8, 8)
@@ -851,7 +882,6 @@ class PlayerPage(QWidget):
         self.subs.hovered.connect(self._hover_word)
         self.subs.unhovered.connect(self._unhover_word)
         self.subs.clicked.connect(self._click_word)
-        self.subs.entered.connect(self._hover_pause)
         left.addWidget(self.subs)
 
         self.legend = QWidget()
@@ -928,7 +958,7 @@ class PlayerPage(QWidget):
         for key, label, tip in (("furigana", "Furigana", "Readings over kanji (F)"),
                                 ("match", "Colour match", "Same colour for a Japanese word and its English (M)"),
                                 ("speak_on_hover", "Speak", "Pronounce a word when you hover it (K)"),
-                                ("pause_on_hover", "Hover pause", "Pause while the mouse is on the subtitles"),
+                                ("pause_on_hover", "Hover pause", "Pause while the mouse is on a Japanese word (or its card)"),
                                 ("auto_pause", "Auto-pause", "Pause after every line (Q)"),
                                 ("scene_gate", "Scene Gate", "Learn each scene's words before it plays (G)"),
                                 ("grammar_panel", "Grammar", "Grammar notes for the current line (N)")):
@@ -1277,6 +1307,7 @@ class PlayerPage(QWidget):
     # ------------------------------------------------------------------------- hovering
 
     def _hover_word(self, w, cue, rect):
+        self._hover_pause()
         if self.card is not None:
             self.card.close_card()
         self._pending = (w, cue, rect)
@@ -1310,18 +1341,25 @@ class PlayerPage(QWidget):
             return
         self.mp.set_pause(1)
         self.paused_by_hover = True
+        self._away_checks = 0
         QTimer.singleShot(120, self._hover_resume_check)
 
     def _hover_resume_check(self):
+        """Resume once the mouse has been off every Japanese word, the card and the popup for ~360 ms
+        (the grace period lets you move from a word up onto its card)."""
         if not self.paused_by_hover:
             return
-        pos = QCursor.pos()
-        over_subs = self.subs.rect().contains(self.subs.mapFromGlobal(pos))
+        over_word = self.subs.hover_word is not None
         over_card = self.card is not None and self.card.over()
         popup_open = self.popup is not None and self.popup.isVisible()
-        if over_subs or over_card or popup_open or self.gate_open:
+        if over_word or over_card or popup_open or self.gate_open:
+            self._away_checks = 0
+        else:
+            self._away_checks = getattr(self, "_away_checks", 0) + 1
+        if self._away_checks < 3:
             QTimer.singleShot(120, self._hover_resume_check)
             return
+        self._away_checks = 0
         self.paused_by_hover = False
         if self.mp is not None and not self.mp.is_playing():
             self.mp.play()

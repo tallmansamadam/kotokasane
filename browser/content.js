@@ -120,7 +120,6 @@
     nlBox.className = "ds-nl";
     overlay.append(tlBox, nlBox);
     overlay.addEventListener("mouseenter", () => {
-      if (state.opts.pauseOnHover && video && !video.paused) { video.pause(); overlay.__pausedByHover = true; }
       if (state.opts.nativeMode === "hover") nlBox.classList.add("ds-reveal");
     });
     overlay.addEventListener("mouseleave", (e) => {
@@ -238,7 +237,20 @@
   let card = null, cardFor = null, cardTimer = null, cardLeaveTimer = null;
   const infoCache = new Map();
 
+  // Pause only while a Japanese word (or its card / popup) is under the mouse.
+  let overWord = false, overCard = false, resumeTimer = null;
+
+  function scheduleResume() {
+    clearTimeout(resumeTimer);
+    resumeTimer = setTimeout(() => {  // grace period: lets the mouse travel from a word onto its card
+      if (!overWord && !overCard && !document.querySelector(".ds-popup")) resumeAfterHover();
+    }, 360);
+  }
+
   function hoverStart(w, span) {
+    overWord = true;
+    clearTimeout(resumeTimer);
+    if (state.opts.pauseOnHover && video && !video.paused) { video.pause(); overlay.__pausedByHover = true; }
     clearTimeout(cardLeaveTimer);
     if (card && cardFor === span) return;
     clearTimeout(cardTimer);
@@ -246,6 +258,8 @@
   }
 
   function hoverEnd() {
+    overWord = false;
+    scheduleResume();
     clearTimeout(cardTimer);
     clearTimeout(cardLeaveTimer);
     cardLeaveTimer = setTimeout(hideCard, 250);
@@ -317,11 +331,12 @@
     card.className = "ds-card";
     card.innerHTML = html;
     cardFor = span;
-    card.addEventListener("mouseenter", () => clearTimeout(cardLeaveTimer));
+    card.addEventListener("mouseenter", () => { overCard = true; clearTimeout(cardLeaveTimer); clearTimeout(resumeTimer); });
     card.addEventListener("mouseleave", (e) => {
+      overCard = false;
       if (overlay && e.relatedTarget && overlay.contains(e.relatedTarget)) { hoverEnd(); return; }
       hideCard();
-      resumeAfterHover();
+      scheduleResume();
     });
     popupHost().appendChild(card);
     const a = span.getBoundingClientRect();
