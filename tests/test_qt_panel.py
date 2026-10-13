@@ -13,6 +13,7 @@ from dualsub.subs import Cue  # noqa: E402
 
 class FakePlayer:
     statuses = {}
+    settings = {}
 
     def __init__(self, **opts):
         self.opts = {"furigana": True, "match": False, "native_mode": "show", **opts}

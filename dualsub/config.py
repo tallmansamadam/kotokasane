@@ -75,7 +75,7 @@ DEFAULTS = {
     "write_singles": False,  # also write <video>.ja.srt / .en.srt next to the video
     # study player
     "furigana": True,
-    "native_mode": "hover",  # show | hover | hide
+    "native_mode": "show",  # show | hover | hide
     "auto_pause": False,
     "scene_gate": True,
     "gate_words": 6,

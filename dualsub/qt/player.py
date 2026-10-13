@@ -82,29 +82,47 @@ class SubtitleView(QWidget):
         self.setObjectName("subpanel")
         self.setMouseTracking(True)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.f = {"jp": font(Fonts.jp, 27, QFont.Weight.Bold), "ruby": font(Fonts.jp, 12, QFont.Weight.Medium),
-                  "en": font(Fonts.ui, 17)}
-        self.fs = {"jp": font(Fonts.jp, 21, QFont.Weight.Bold), "ruby": font(Fonts.jp, 10, QFont.Weight.Medium),
-                   "en": font(Fonts.ui, 14)}
+        self.size = float(player.settings.get("sub_size", 1.0) or 1.0)
+        self._apply_size()
         self.tl: list[Cue] = []
         self.nl: list[Cue] = []
         self.boxes: list[tuple[QRectF, nlp.Word, Cue]] = []
         self.en_rect = QRectF()
         self.hover_word = None
         self.reveal = False
+
+    # base sizes in px at 100 %; the user scales them with A-/A+ (Ctrl -/=, Ctrl+wheel)
+    BASE = {"jp": 34, "ruby": 15, "en": 21}
+    SIZES = (0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 1.35, 1.5, 1.7)
+
+    def _apply_size(self):
+        self._scaled_cache = {}
+        self.f = self._scaled(1.0)
         self.setFixedHeight(int(self._height()))
+        self.update()
+
+    def set_size(self, size: float):
+        self.size = size
+        self._apply_size()
+
+    def wheelEvent(self, e):
+        if e.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            self.player.text_size(1 if e.angleDelta().y() > 0 else -1)
+            e.accept()
+        else:
+            super().wheelEvent(e)
 
     def _row_h(self, fs) -> float:
         return QFontMetricsF(fs["ruby"]).height() + QFontMetricsF(fs["jp"]).height() + 2
 
-    _scaled_cache: dict = {}
-
     def _scaled(self, scale: float) -> dict:
+        """Fonts at `scale` times the user's chosen size (scale < 1 only when a crowded line must shrink)."""
         if scale not in self._scaled_cache:
+            k = scale * self.size
             self._scaled_cache[scale] = {
-                "jp": font(Fonts.jp, max(12, round(27 * scale)), QFont.Weight.Bold),
-                "ruby": font(Fonts.jp, max(8, round(12 * scale)), QFont.Weight.Medium),
-                "en": font(Fonts.ui, max(11, round(17 * scale)))}
+                "jp": font(Fonts.jp, max(12, round(self.BASE["jp"] * k)), QFont.Weight.Bold),
+                "ruby": font(Fonts.jp, max(8, round(self.BASE["ruby"] * k)), QFont.Weight.Medium),
+                "en": font(Fonts.ui, max(11, round(self.BASE["en"] * k)))}
         return self._scaled_cache[scale]
 
     def _height(self) -> float:
@@ -837,7 +855,7 @@ class PlayerPage(QWidget):
     # ------------------------------------------------------------------------ options
 
     DEFAULTS = {"furigana": True, "match": True, "speak_on_hover": True, "pause_on_hover": True,
-                "grammar_panel": False, "scene_gate": True, "auto_pause": False, "native_mode": "hover"}
+                "grammar_panel": False, "scene_gate": True, "auto_pause": False, "native_mode": "show"}
 
     def opt(self, key):
         return self.settings.get(key, self.DEFAULTS.get(key))
@@ -947,6 +965,19 @@ class PlayerPage(QWidget):
         self.speed.setToolTip("Playback speed (- / +)")
         self.speed.currentTextChanged.connect(lambda t: self.mp and self.mp.set_rate(float(t[:-1])))
         row.addWidget(self.speed)
+        for label, d, tip in (("A−", -1, "Smaller subtitles (Ctrl −)"), ("A+", 1, "Larger subtitles (Ctrl =)")):
+            b = QToolButton()
+            b.setText(label)
+            b.setToolTip(tip)
+            b.setProperty("class", "chip")
+            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.clicked.connect(lambda _=False, d=d: self.text_size(d))
+            row.addWidget(b)
+        self.size_lbl = QLabel(f"{round(self.subs.size * 100)}%")
+        self.size_lbl.setObjectName("faint")
+        self.size_lbl.setFixedWidth(40)
+        row.addWidget(self.size_lbl)
         fs = icon_button("fullscreen", "Full screen (F11)", 15)
         fs.clicked.connect(self.app.toggle_fullscreen)
         row.addWidget(fs)
@@ -1031,8 +1062,20 @@ class PlayerPage(QWidget):
                          ("G", lambda: self._flip("scene_gate")), ("N", lambda: self._flip("grammar_panel")),
                          ("[", lambda: self.nudge("tl", -100)), ("]", lambda: self.nudge("tl", 100)),
                          ("{", lambda: self.nudge("nl", -100)), ("}", lambda: self.nudge("nl", 100)),
-                         ("-", lambda: self.step_rate(-1)), ("=", lambda: self.step_rate(1)), ("+", lambda: self.step_rate(1))):
+                         ("-", lambda: self.step_rate(-1)), ("=", lambda: self.step_rate(1)), ("+", lambda: self.step_rate(1)),
+                         ("Ctrl+-", lambda: self.text_size(-1)), ("Ctrl+=", lambda: self.text_size(1)),
+                         ("Ctrl++", lambda: self.text_size(1)), ("Ctrl+0", lambda: self.text_size(0))):
             QShortcut(QKeySequence(keys), self, activated=fn, context=Qt.ShortcutContext.WidgetWithChildrenShortcut)
+
+    def text_size(self, step: int):
+        """Step the subtitle size up/down (0 resets to 100 %)."""
+        sizes = SubtitleView.SIZES
+        cur = min(range(len(sizes)), key=lambda i: abs(sizes[i] - self.subs.size))
+        new = 1.0 if step == 0 else sizes[max(0, min(len(sizes) - 1, cur + step))]
+        self.subs.set_size(new)
+        self.settings["sub_size"] = new
+        self.settings.save()
+        self.size_lbl.setText(f"{round(new * 100)}%")
 
     def _flip(self, key):
         self.set_opt(key, not self.opt(key))
