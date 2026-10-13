@@ -368,31 +368,44 @@
     const top = a.top - card.offsetHeight - 10;
     card.style.left = Math.max(8, Math.min(window.innerWidth - card.offsetWidth - 8, a.left)) + "px";
     card.style.top = (top > 8 ? top : a.bottom + 10) + "px";
-    card.querySelectorAll("svg.ds-strokes").forEach(animateStrokes);
+    animateStrokes([...card.querySelectorAll("svg.ds-strokes")]);
   }
 
-  function animateStrokes(svg) {
-    const strokes = [...svg.querySelectorAll("path.ds-stroke")];
+  // stroke order for each kanji in turn: the next one starts only when the previous is finished
+  function animateStrokes(svgs) {
+    if (!svgs.length) return;
     const ns = "http://www.w3.org/2000/svg";
-    strokes.forEach((p, i) => {  // stroke numbers at each stroke's start
-      const pt = p.getPointAtLength(0);
-      const t = document.createElementNS(ns, "text");
-      t.setAttribute("x", pt.x - 3);
-      t.setAttribute("y", pt.y - 2);
-      t.setAttribute("class", "ds-num");
-      t.textContent = i + 1;
-      svg.appendChild(t);
+    const all = svgs.map((svg) => {
+      const strokes = [...svg.querySelectorAll("path.ds-stroke")];
+      strokes.forEach((p, i) => {  // stroke numbers at each stroke's start, shown as its stroke begins
+        const pt = p.getPointAtLength(0);
+        const t = document.createElementNS(ns, "text");
+        t.setAttribute("x", pt.x - 3);
+        t.setAttribute("y", pt.y - 2);
+        t.setAttribute("class", "ds-num");
+        t.textContent = i + 1;
+        svg.appendChild(t);
+        p._num = t;
+      });
+      return strokes;
     });
     const run = () => {
-      if (!svg.isConnected) return;
+      if (!svgs[0].isConnected) return;
       let delay = 200;
-      for (const p of strokes) {
-        const len = p.getTotalLength();
-        p.style.strokeDasharray = len;
-        p.style.strokeDashoffset = len;
-        const dur = 150 + len * 7;
-        p.animate([{ strokeDashoffset: len }, { strokeDashoffset: 0 }], { duration: dur, delay, fill: "forwards", easing: "ease-in-out" });
-        delay += dur + 120;
+      for (const strokes of all) {
+        for (const p of strokes) {
+          const len = p.getTotalLength();
+          p.getAnimations().forEach((an) => an.cancel());
+          p.style.strokeDasharray = len;
+          p.style.strokeDashoffset = len;
+          p._num.getAnimations().forEach((an) => an.cancel());
+          p._num.style.opacity = 0;
+          const dur = 150 + len * 7;
+          p.animate([{ strokeDashoffset: len }, { strokeDashoffset: 0 }], { duration: dur, delay, fill: "forwards", easing: "ease-in-out" });
+          p._num.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 1, delay, fill: "forwards" });
+          delay += dur + 120;
+        }
+        delay += 250;  // a beat between kanji
       }
       setTimeout(run, delay + 1400);
     };

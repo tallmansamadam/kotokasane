@@ -386,7 +386,10 @@ class SubtitleView(QWidget):
 
 
 class StrokeView(QWidget):
-    """A kanji's strokes drawn one by one, numbered, on a paper square; loops."""
+    """A kanji's strokes drawn one by one, numbered, on a paper square. Waits (faint outline only) until
+    play(); emits finished when the last stroke is down. See chain_strokes for several in turn."""
+
+    finished = Signal()
 
     def __init__(self, paths: list[str], literal: str, size: int = 92):
         super().__init__()
@@ -394,16 +397,26 @@ class StrokeView(QWidget):
         self.literal = literal
         s = (size - 8) / 109
         self.strokes = [[QPointF(4 + x * s, 4 + y * s) for x, y in kanjimod.path_points(d)] for d in paths]
+        self.started = False
         self.stroke, self.point = 0, 1
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
-        if self.strokes:
-            self.timer.start(14)
+
+    def play(self):
+        self.started = True
+        self.stroke, self.point = 0, 1
+        self.timer.start(14)
+        self.update()
+
+    def reset(self):
+        self.timer.stop()
+        self.started = False
+        self.update()
 
     def _tick(self):
         if self.stroke >= len(self.strokes):
             self.timer.stop()
-            QTimer.singleShot(1400, self._restart)
+            self.finished.emit()
             return
         pts = self.strokes[self.stroke]
         self.point += 1
@@ -414,10 +427,6 @@ class StrokeView(QWidget):
         else:
             self.timer.setInterval(14)
         self.update()
-
-    def _restart(self):
-        self.stroke, self.point = 0, 1
-        self.timer.start(14)
 
     def paintEvent(self, e):
         p = QPainter(self)
@@ -439,6 +448,8 @@ class StrokeView(QWidget):
         for pts in self.strokes:
             p.setPen(ghost)
             p.drawPolyline(pts)
+        if not self.started:
+            return
         for k, pts in enumerate(self.strokes[: self.stroke + 1]):
             upto = pts if k < self.stroke else pts[: self.point]
             if len(upto) > 1:
@@ -450,6 +461,24 @@ class StrokeView(QWidget):
         for k, pts in enumerate(self.strokes[: self.stroke + 1]):
             if pts:
                 p.drawText(pts[0] + QPointF(-6, -2), str(k + 1))
+
+
+def chain_strokes(views: list[StrokeView], pause_ms: int = 1400):
+    """Draw the kanji one after another (never two at once), pause, then start over from the first."""
+    views = [v for v in views if v.strokes]
+    if not views:
+        return
+    for a, b in zip(views, views[1:]):
+        a.finished.connect(b.play)
+
+    def again():
+        for v in views:
+            v.reset()
+        views[0].play()
+
+    # the context object means the timer is dropped if the card has been closed meanwhile
+    views[-1].finished.connect(lambda: QTimer.singleShot(pause_ms, views[-1], again))
+    views[0].play()
 
 
 def word_entries(w: nlp.Word, limit: int):
@@ -536,11 +565,14 @@ class WordCard(QWidget):
         if chars:
             lay.addWidget(self._section("Kanji"))
             kdb = kanjimod.shared()
+            stroke_views = []
             for ch in chars:
                 k = kdb.get(ch) if kdb else None
                 row = QHBoxLayout()
                 row.setSpacing(12)
-                row.addWidget(StrokeView(k.paths if k else [], ch), 0, Qt.AlignmentFlag.AlignTop)
+                sv = StrokeView(k.paths if k else [], ch)
+                stroke_views.append(sv)
+                row.addWidget(sv, 0, Qt.AlignmentFlag.AlignTop)
                 info = QVBoxLayout()
                 info.setSpacing(1)
                 if k is None:
@@ -565,7 +597,8 @@ class WordCard(QWidget):
                 info.addStretch()
                 row.addLayout(info, 1)
                 lay.addLayout(row)
-        foot = self._dim("click the word for status and flashcards")
+            chain_strokes(stroke_views)  # one kanji at a time
+        foot =self._dim("click the word for status and flashcards")
         foot.setAlignment(Qt.AlignmentFlag.AlignRight)
         lay.addWidget(foot)
         self.adjustSize()
