@@ -8,7 +8,14 @@ if (location.search.includes('timerraf')) window.requestAnimationFrame = (cb) =>
 // Minimal chrome.* shim so the content script runs on a normal page.
 window.chrome = {
   storage: { local: { get: (k, cb) => cb({}), set: () => {} } },
-  runtime: { sendMessage: (m, cb) => cb && cb({ error: "no app in harness" }),
+  // ?server=PORT routes calls to a DualSub server started with this page's origin allowed (tests only)
+  runtime: { sendMessage: (m, cb) => {
+               const port = new URLSearchParams(location.search).get("server");
+               if (!port || m.type !== "server") return cb && cb({ error: "no app in harness" });
+               fetch(`http://127.0.0.1:${port}${m.path}`, { method: m.body ? "POST" : "GET",
+                 headers: { "Content-Type": "application/json" }, body: m.body ? JSON.stringify(m.body) : undefined })
+                 .then((r) => r.json()).then(cb, (e) => cb({ error: String(e) }));
+             },
              onMessage: { addListener: (fn) => { window.__dsListener = fn; } } },
 };
 </script>
@@ -19,7 +26,8 @@ window.chrome = {
 <p id="status">loading…</p>
 <script>
 async function feed() {
-  for (const f of ["ja.vtt", "en.vtt"]) {
+  const set = new URLSearchParams(location.search).get("set") || "";
+  for (const f of [`ja${set}.vtt`, `en${set}.vtt`]) {
     const text = await (await fetch(f)).text();
     window.postMessage({ __dualsub: "captured", url: location.href.replace("harness.html", f), text }, "*");
   }

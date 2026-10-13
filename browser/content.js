@@ -8,7 +8,7 @@
     tracks: [],          // {id, label, lang, cues, source}
     tl: null, nl: null,  // assigned track ids
     offsets: { tl: 0, nl: 0 },
-    opts: { show: true, furigana: true, nativeMode: "show", hideSite: false, pauseOnHover: true, autoPause: false },
+    opts: { show: true, furigana: true, match: true, nativeMode: "show", hideSite: false, pauseOnHover: true, autoPause: false },
     server: false,
   };
   let video = null;
@@ -16,7 +16,6 @@
   let lastKey = "";
   let mediaTimeMs = 0, mediaTimeAt = 0;
   let pausedFor = null;
-  const analyzeCache = new Map();
   let nextId = 1;
 
   // ------------------------------------------------------------------------------ storage
@@ -124,9 +123,10 @@
       if (state.opts.pauseOnHover && video && !video.paused) { video.pause(); overlay.__pausedByHover = true; }
       if (state.opts.nativeMode === "hover") nlBox.classList.add("ds-reveal");
     });
-    overlay.addEventListener("mouseleave", () => {
-      if (overlay.__pausedByHover && video && !document.querySelector(".ds-popup")) video.play();
-      overlay.__pausedByHover = false;
+    overlay.addEventListener("mouseleave", (e) => {
+      const into = e.relatedTarget && e.relatedTarget.closest && e.relatedTarget.closest(".ds-card, .ds-popup");
+      if (into) return;
+      resumeAfterHover();
       nlBox.classList.remove("ds-reveal");
     });
     document.documentElement.appendChild(overlay);
@@ -163,35 +163,187 @@
     return s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
   }
 
-  function renderTl(cues) {
+  function resumeAfterHover() {
+    if (overlay && overlay.__pausedByHover && video && !document.querySelector(".ds-popup")) video.play();
+    if (overlay) overlay.__pausedByHover = false;
+  }
+
+  // popups live next to the overlay so they also show in fullscreen
+  const popupHost = () => (overlay && overlay.parentNode) || document.documentElement;
+
+  let currentEn = "";
+  const annotateCache = new Map();
+
+  function renderTl(cues, enText) {
     tlBox.innerHTML = "";
     for (const c of cues) {
-      const line = document.createElement("div");
-      line.className = "ds-line" + (c.mt ? " ds-mt" : "");
-      line.textContent = c.text;
-      tlBox.appendChild(line);
-      if (state.server && (state.opts.furigana || true)) decorate(line, c);
+      const box = document.createElement("div");
+      box.className = "ds-cue";
+      const lines = c.text.split("\n").map((t) => {
+        const d = document.createElement("div");
+        d.className = "ds-line" + (c.mt ? " ds-mt" : "");
+        d.textContent = t;
+        box.appendChild(d);
+        return d;
+      });
+      tlBox.appendChild(box);
+      if (state.server) decorate(lines, c, enText);
     }
   }
 
-  async function decorate(line, cue) {
-    let words = analyzeCache.get(cue.text);
-    if (!words) {
-      const r = await server("/analyze", { lines: [cue.text.replace(/\n/g, " ")] });
+  async function decorate(lines, cue, enText) {
+    const key = cue.text + "\u0000" + enText + "\u0000" + state.opts.match;
+    let r = annotateCache.get(key);
+    if (!r) {
+      r = await server("/annotate", { jp: cue.text, en: enText, match: state.opts.match });
       if (!r || !r.lines) return;
-      words = r.lines[0];
-      analyzeCache.set(cue.text, words);
+      annotateCache.set(key, r);
     }
-    if (!line.isConnected) return;
-    line.innerHTML = "";
-    for (const w of words) {
-      const span = document.createElement("span");
-      span.className = "ds-word" + (w.content ? ` ds-${w.status}` : "");
-      span.innerHTML = w.furigana.map(([t, r]) =>
-        r && state.opts.furigana ? `<ruby>${escapeHtml(t)}<rt>${escapeHtml(r)}</rt></ruby>` : escapeHtml(t)).join("");
-      if (w.content) span.addEventListener("click", (e) => { e.stopPropagation(); lookup(w, cue, span); });
-      line.appendChild(span);
+    r.lines.forEach((words, i) => {
+      const line = lines[i];
+      if (!line || !line.isConnected) return;
+      line.innerHTML = "";
+      for (const w of words) {
+        const span = document.createElement("span");
+        span.className = "ds-word" + (w.content ? ` ds-${w.status}` : "") + (w.color ? " ds-paired" : "");
+        if (w.color) { span.style.color = w.color; span.style.borderBottomColor = w.color; }
+        span.innerHTML = w.furigana.map(([t, rd]) =>
+          rd && state.opts.furigana ? `<ruby>${escapeHtml(t)}<rt>${escapeHtml(rd)}</rt></ruby>` : escapeHtml(t)).join("");
+        if (w.content) {
+          span.addEventListener("click", (e) => { e.stopPropagation(); hideCard(); lookup(w, cue, span); });
+          span.addEventListener("mouseenter", () => hoverStart(w, span));
+          span.addEventListener("mouseleave", () => hoverEnd());
+        }
+        line.appendChild(span);
+      }
+    });
+    if (r.en_spans && r.en_spans.length && enText === currentEn) colorNative(r.en_spans);
+  }
+
+  function colorNative(spans) {
+    const text = currentEn;
+    spans = [...spans].sort((x, y) => x[0] - y[0]);
+    let html = "", pos = 0;
+    for (const [a, b, color] of spans) {
+      if (a < pos) continue;
+      html += escapeHtml(text.slice(pos, a)) +
+        `<span class="ds-en-paired" style="color:${color};border-bottom-color:${color}">${escapeHtml(text.slice(a, b))}</span>`;
+      pos = b;
     }
+    nlBox.innerHTML = html + escapeHtml(text.slice(pos));
+  }
+
+  // ------------------------------------------------------------------------- hover card
+
+  let card = null, cardFor = null, cardTimer = null, cardLeaveTimer = null;
+  const infoCache = new Map();
+
+  function hoverStart(w, span) {
+    clearTimeout(cardLeaveTimer);
+    if (card && cardFor === span) return;
+    clearTimeout(cardTimer);
+    cardTimer = setTimeout(() => showCard(w, span), 350);
+  }
+
+  function hoverEnd() {
+    clearTimeout(cardTimer);
+    clearTimeout(cardLeaveTimer);
+    cardLeaveTimer = setTimeout(hideCard, 250);
+  }
+
+  function hideCard() {
+    clearTimeout(cardTimer);
+    if (card) card.remove();
+    card = cardFor = null;
+  }
+
+  async function showCard(w, span) {
+    let info = infoCache.get(w.lemma);
+    if (!info) {
+      info = await server("/wordinfo", { lemma: w.lemma, reading: w.lemma_reading });
+      if (!info || info.error) return;
+      infoCache.set(w.lemma, info);
+    }
+    if (!span.isConnected) return;
+    hideCard();
+    const e0 = (info.entries || [])[0];
+    const pos = e0 && e0.senses[0] && e0.senses[0].pos ? e0.senses[0].pos.slice(0, 2).join(", ") : "";
+    let html = `<div class="ds-h"><b>${escapeHtml(w.lemma)}</b> <span class="ds-rd">${escapeHtml(e0 ? e0.reading : w.lemma_reading)}</span>` +
+      (pos ? ` <span class="ds-pos">${escapeHtml(pos)}</span>` : "") + `</div>`;
+    if (e0) html += e0.senses.slice(0, 3).map((s, i) => `<div class="ds-s">${i + 1}. ${escapeHtml(s.gloss.slice(0, 4).join("; "))}</div>`).join("");
+    else html += `<div class="ds-s ds-dim">${info.dictionary_installed ? "(no dictionary entry)" : "Dictionary not installed (DualSub → Settings)"}</div>`;
+    const bd = w.breakdown || [];
+    if (bd.length > 1 || (bd.length && w.text !== w.lemma)) {
+      html += `<div class="ds-sec">How it's built</div><table class="ds-bd">` +
+        bd.map(([piece, desc]) => `<tr><td>${escapeHtml(piece)}</td><td>${escapeHtml(desc)}</td></tr>`).join("") + `</table>`;
+    }
+    if (info.kanji && info.kanji.length) {
+      html += `<div class="ds-sec">Kanji</div>`;
+      for (const k of info.kanji.slice(0, 4)) {
+        const meta = [];
+        if (k.strokes) meta.push(`${k.strokes} strokes`);
+        if (k.grade) meta.push(k.grade <= 6 ? `grade ${k.grade}` : k.grade === 8 ? "secondary school" : "jinmeiyō");
+        if (k.jlpt) meta.push(`old JLPT ${k.jlpt}`);
+        if (k.freq) meta.push(`#${k.freq} most common`);
+        const svg = k.paths && k.paths.length
+          ? `<svg viewBox="0 0 109 109" class="ds-strokes">` +
+            k.paths.map((d) => `<path class="ds-ghost" d="${escapeHtml(d)}"/>`).join("") +
+            k.paths.map((d) => `<path class="ds-stroke" d="${escapeHtml(d)}"/>`).join("") + `</svg>`
+          : `<div class="ds-kbig">${escapeHtml(k.literal)}</div>`;
+        html += `<div class="ds-krow">${svg}<div class="ds-kinfo">` +
+          (k.meanings ? `<b>${escapeHtml(k.meanings.join(", "))}</b>` +
+            (k.on && k.on.length ? `<div>On: ${escapeHtml(k.on.join("、"))}</div>` : "") +
+            (k.kun && k.kun.length ? `<div>Kun: ${escapeHtml(k.kun.join("、"))}</div>` : "") +
+            `<div class="ds-dim">${escapeHtml(meta.join(" · "))}</div>`
+            : `<span class="ds-dim">${info.kanji_installed ? "" : "Kanji details: DualSub → Settings → Download kanji data"}</span>`) +
+          `</div></div>`;
+      }
+    }
+    html += `<div class="ds-foot">click the word for word status and flashcards</div>`;
+    card = document.createElement("div");
+    card.className = "ds-card";
+    card.innerHTML = html;
+    cardFor = span;
+    card.addEventListener("mouseenter", () => clearTimeout(cardLeaveTimer));
+    card.addEventListener("mouseleave", (e) => {
+      if (overlay && e.relatedTarget && overlay.contains(e.relatedTarget)) { hoverEnd(); return; }
+      hideCard();
+      resumeAfterHover();
+    });
+    popupHost().appendChild(card);
+    const a = span.getBoundingClientRect();
+    const top = a.top - card.offsetHeight - 10;
+    card.style.left = Math.max(8, Math.min(window.innerWidth - card.offsetWidth - 8, a.left)) + "px";
+    card.style.top = (top > 8 ? top : a.bottom + 10) + "px";
+    card.querySelectorAll("svg.ds-strokes").forEach(animateStrokes);
+  }
+
+  function animateStrokes(svg) {
+    const strokes = [...svg.querySelectorAll("path.ds-stroke")];
+    const ns = "http://www.w3.org/2000/svg";
+    strokes.forEach((p, i) => {  // stroke numbers at each stroke's start
+      const pt = p.getPointAtLength(0);
+      const t = document.createElementNS(ns, "text");
+      t.setAttribute("x", pt.x - 3);
+      t.setAttribute("y", pt.y - 2);
+      t.setAttribute("class", "ds-num");
+      t.textContent = i + 1;
+      svg.appendChild(t);
+    });
+    const run = () => {
+      if (!svg.isConnected) return;
+      let delay = 200;
+      for (const p of strokes) {
+        const len = p.getTotalLength();
+        p.style.strokeDasharray = len;
+        p.style.strokeDashoffset = len;
+        const dur = 150 + len * 7;
+        p.animate([{ strokeDashoffset: len }, { strokeDashoffset: 0 }], { duration: dur, delay, fill: "forwards", easing: "ease-in-out" });
+        delay += dur + 120;
+      }
+      setTimeout(run, delay + 1400);
+    };
+    run();
   }
 
   async function lookup(w, cue, anchor) {
@@ -214,7 +366,7 @@
       if (!b) return;
       if (b.dataset.s) {
         await server("/word", { lemma: w.lemma, status: b.dataset.s });
-        analyzeCache.clear(); lastKey = "";
+        annotateCache.clear(); infoCache.delete(w.lemma); lastKey = "";
         pop.remove();
       } else if (b.dataset.mine) {
         const native = active(byId(state.nl), cue.start + state.offsets.tl + 1, state.offsets.nl).map((c) => c.text).join(" ");
@@ -224,17 +376,18 @@
         b.textContent = "Added ✓";
       }
     });
-    document.documentElement.appendChild(pop);
+    popupHost().appendChild(pop);
     const a = anchor.getBoundingClientRect();
     pop.style.left = Math.max(8, Math.min(window.innerWidth - 400, a.left)) + "px";
     pop.style.top = Math.max(8, a.top - pop.offsetHeight - 10) + "px";
     setTimeout(() => document.addEventListener("click", function close(ev) {
-      if (!pop.contains(ev.target)) { pop.remove(); document.removeEventListener("click", close); }
+      if (!pop.contains(ev.target)) { pop.remove(); document.removeEventListener("click", close); resumeAfterHover(); }
     }), 0);
   }
 
   function renderNl(cues) {
-    nlBox.textContent = cues.map((c) => c.text.replace(/\n/g, " ")).join("\n");
+    currentEn = cues.map((c) => c.text.replace(/\n/g, " ")).join(" ");
+    nlBox.textContent = currentEn;
     nlBox.classList.toggle("ds-mt", cues.some((c) => c.mt));
     nlBox.classList.toggle("ds-hidden", state.opts.nativeMode === "hide");
     nlBox.classList.toggle("ds-hoveronly", state.opts.nativeMode === "hover");
@@ -253,7 +406,8 @@
     const t = currentMs();
     const tl = active(byId(state.tl), t, state.offsets.tl);
     const nl = active(byId(state.nl), t, state.offsets.nl);
-    const key = tl.map((c) => c.start).join(",") + "|" + nl.map((c) => c.start).join(",") + "|" + state.opts.nativeMode + state.opts.furigana;
+    const key = tl.map((c) => c.start).join(",") + "|" + nl.map((c) => c.start).join(",") + "|" + state.opts.nativeMode +
+      state.opts.furigana + state.opts.match;
     if (key !== lastKey) {
       // auto-pause: the Japanese line we were showing just ended
       if (state.opts.autoPause && !video.paused && lastTl && lastTl !== pausedFor && !tl.includes(lastTl)) {
@@ -263,8 +417,9 @@
       }
       lastKey = key;
       lastTl = tl[tl.length - 1] || lastTl;
-      if (!(video.paused && !tl.length)) renderTl(tl); // keep the last line on screen while paused
+      // keep the last lines on screen while paused, so they can be read and hovered
       if (!(video.paused && !nl.length)) renderNl(nl);
+      if (!(video.paused && !tl.length)) { hideCard(); renderTl(tl, currentEn); }
     }
   }
   let lastTl = null;
@@ -298,7 +453,8 @@
     let handled = true;
     if (k === "KeyJ") { state.opts.show = !state.opts.show; showToast(state.opts.show ? "Subtitles on" : "Subtitles off"); }
     else if (k === "KeyE") { state.opts.nativeMode = { show: "hover", hover: "hide", hide: "show" }[state.opts.nativeMode]; showToast("English: " + state.opts.nativeMode); }
-    else if (k === "KeyF") { state.opts.furigana = !state.opts.furigana; analyzeCache.clear(); }
+    else if (k === "KeyF") { state.opts.furigana = !state.opts.furigana; }
+    else if (k === "KeyM") { state.opts.match = !state.opts.match; showToast("Colour matching " + (state.opts.match ? "on" : "off")); }
     else if (k === "KeyP") { state.opts.autoPause = !state.opts.autoPause; showToast("Auto-pause " + (state.opts.autoPause ? "on" : "off")); }
     else if (k === "BracketLeft" || k === "BracketRight") {
       const which = e.shiftKey ? "nl" : "tl";
@@ -347,7 +503,7 @@
     }
     if (!hasVideo) return false;
     if (msg.type === "assign") { state[msg.slot] = msg.id || null; lastKey = ""; }
-    else if (msg.type === "opts") { Object.assign(state.opts, msg.opts); saveOpts(); applySiteHiding(); analyzeCache.clear(); lastKey = ""; }
+    else if (msg.type === "opts") { Object.assign(state.opts, msg.opts); saveOpts(); applySiteHiding(); lastKey = ""; }
     else if (msg.type === "offset") { state.offsets[msg.slot] += msg.delta; lastKey = ""; }
     else if (msg.type === "addText") {
       const t = addTrack(DualSubParse.parse(msg.text), msg.name, "", msg.lang);

@@ -76,3 +76,40 @@
   pointer-events: none;
 }
 #dualsub-toast.ds-on { opacity: 1; }
+#dualsub-overlay .ds-cue { display: block; }
+#dualsub-overlay .ds-word.ds-paired { border-bottom: 2px solid; }
+#dualsub-overlay .ds-en-paired { border-bottom: 1px solid; }
+.ds-card {
+  position: fixed;
+  z-index: 2147483647;
+  width: 420px;
+  max-height: 70vh;
+  overflow: auto;
+  background: #fdfdfd;
+  color: #222;
+  border: 1px solid #c8c8c8;
+  border-radius: 6px;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35);
+  padding: 10px 12px;
+  font: 13px/1.4 "Segoe UI", "Yu Gothic UI", sans-serif;
+  text-align: left;
+}
+.ds-card .ds-h b { font: 700 22px "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif; }
+.ds-card .ds-rd { color: #555; font-size: 14px; }
+.ds-card .ds-pos { color: #999; font-size: 11px; }
+.ds-card .ds-sec { margin-top: 8px; color: #283593; font-weight: 700; font-size: 12px; }
+.ds-card .ds-bd td { padding: 0 8px 0 0; vertical-align: top; font-size: 12px; }
+.ds-card .ds-bd td:first-child { font: 700 14px "Yu Gothic UI", sans-serif; white-space: nowrap; }
+.ds-card .ds-krow { display: flex; gap: 10px; align-items: flex-start; margin: 6px 0; }
+.ds-card .ds-kinfo { font-size: 12px; }
+.ds-card .ds-kinfo div { font-family: "Yu Gothic UI", "Segoe UI", sans-serif; }
+.ds-card .ds-dim { color: #888; font-size: 11px; }
+.ds-card .ds-foot { margin-top: 6px; color: #aaa; font-size: 10px; text-align: right; }
+.ds-card .ds-kbig, .ds-card svg.ds-strokes {
+  flex: none; width: 84px; height: 84px; background: #fff; border: 1px solid #ddd; border-radius: 3px;
+}
+.ds-card .ds-kbig { font: 56px/84px "Yu Gothic UI", sans-serif; text-align: center; }
+.ds-card svg.ds-strokes path { fill: none; stroke-linecap: round; stroke-linejoin: round; stroke-width: 4; }
+.ds-card svg.ds-strokes path.ds-ghost { stroke: #e6e6e6; }
+.ds-card svg.ds-strokes path.ds-stroke { stroke: #222; }
+.ds-card svg.ds-strokes .ds-num { font: 8px "Segoe UI", sans-serif; fill: #c0392b; }
