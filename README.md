@@ -61,8 +61,19 @@ On a real episode the embedded fansub track turned out to show lines ~0.4 s earl
 ## Study player keys
 
 `Space` play/pause · `A`/`D` previous/next line · `S` replay line · `E` reveal English ·
-`F` furigana · `Q` auto-pause each line · `G` Scene Gate · `[` `]` shift Japanese ±100 ms ·
-`{` `}` shift English · `-`/`+` speed · click a word for the dictionary.
+`F` furigana · `Q` auto-pause each line · `G` Scene Gate · `M` colour-match words · `N` grammar sidebar ·
+`[` `]` shift Japanese ±100 ms · `{` `}` shift English · `-`/`+` speed · click a word for the dictionary.
+
+- **Colour matching**: each Japanese word and the English word that translates it share a colour
+  (found through the dictionary; katakana names by sound).
+- **Hover a Japanese word**: meaning, how it's built (食べ + させ + られ + なかっ + た, compounds split into
+  their parts), and each kanji with meanings, on/kun readings, grade/JLPT/frequency and an animated
+  stroke-order diagram (*Settings → Download kanji data*, KANJIDIC2 + KanjiVG, ~5 MB).
+- **Grammar sidebar**: the current line's grammar (verb endings, particles, sentence-final tone, casual
+  contractions, Kansai-ben), highlighted in the line; "Explain with Claude" for a fuller breakdown
+  when an API key is set.
+- Exports, the dual MKV and the VLC subtitles carry **furigana** too: readings are laid out with the
+  real font metrics and positioned over each kanji.
 
 **Scene Gate**: the episode is split into scenes at pauses in the dialogue (snapped to shot changes).
 Before each scene you learn its new words (common ones first, never from MT lines), each in its own

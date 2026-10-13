@@ -755,8 +755,10 @@ class PlayerTab(ttk.Frame):
             tag = f"hl{k}"
             g.tag_configure(tag, background=palette[k % len(palette)])
             g.tag_add(tag, f"1.{p.start}", f"1.{p.end}")
-            g.insert("end", f"{line[p.start:p.end]}  ", (tag, "name"))
-            g.insert("end", p.name + "  ", ("name",))
+            matched = line[p.start:p.end]
+            if not p.name.startswith(matched):  # "の (particle)" already shows the text
+                g.insert("end", f"{matched}  ", (tag, "name"))
+            g.insert("end", p.name + "  ", (tag, "name") if p.name.startswith(matched) else ("name",))
             if p.level:
                 g.insert("end", p.level, ("level",))
             g.insert("end", "\n" + p.meaning + "\n", ("meaning",))
