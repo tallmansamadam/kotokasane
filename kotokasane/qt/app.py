@@ -872,6 +872,34 @@ def _crash_log():
     _crash_log.file = f  # must stay open
 
 
+def _gc_on_gui_thread():
+    """Collect garbage only on the interface thread, between events.
+
+    Automatic collection runs on whichever thread happens to allocate. When that was a worker (parsing
+    subtitles) while the interface thread was inside a Qt drawing call, Python 3.14 + PySide crashed with an
+    access violation in the collector. With automatic collection off and a timer collecting here, it can
+    only run when no Qt call is in progress on this thread."""
+    import gc
+
+    gc.disable()
+    ticks = {"n": 0}
+
+    def collect():
+        ticks["n"] += 1
+        gc.collect(2 if ticks["n"] % 40 == 0 else 0)  # young objects often, a full sweep every ~10 s
+
+    timer = QTimer()
+    timer.timeout.connect(collect)
+    timer.start(250)
+    _gc_on_gui_thread.timer = timer  # keep alive
+
+    def freeze():  # the ~50k long-lived startup objects (Qt, dictionary, tokenizer) never need scanning again:
+        gc.collect()  # a full sweep drops from ~120 ms to well under 1 ms, so no hitch in the video
+        gc.freeze()
+
+    QTimer.singleShot(3000, freeze)
+
+
 def main(video: str | None = None, start_ms: int = 0, tab: str = ""):
     _crash_log()
     if sys.platform == "win32":
@@ -887,6 +915,7 @@ def main(video: str | None = None, start_ms: int = 0, tab: str = ""):
     if icon.exists():
         app.setWindowIcon(QIcon(str(icon)))
     T.apply(app)
+    _gc_on_gui_thread()
     win = MainWindow(video, start_ms)
     win.show()
     app.exec()
