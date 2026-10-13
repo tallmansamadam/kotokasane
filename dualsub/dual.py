@@ -60,6 +60,8 @@ def write_ass(target: Track | None, native: Track | None, settings: Settings, as
         style("TL", ja_font, ja_size, WHITE, 2, ja_margin, bold=-1),
         style("TL-MT", ja_font, ja_size, MT_JA, 2, ja_margin, bold=-1),
         style("TL-Sign", ja_font, int(ja_size * 0.75), WHITE, 8, 40),
+        style("TL-Ruby", ja_font, round(ja_size * 0.5), WHITE, 2, 0, bold=-1, outline=2.2),
+        style("TL-Ruby-MT", ja_font, round(ja_size * 0.5), MT_JA, 2, 0, bold=-1, outline=2.2),
         style("NL", en_font, en_size, GREY, en_align, 40, outline=2.5),
         style("NL-MT", en_font, en_size, MT_EN, en_align, 40, italic=-1, outline=2.5),
         style("NL-Sign", en_font, int(en_size * 0.8), GREY, 8, 40 + ja_size, outline=2.5),
@@ -68,8 +70,26 @@ def write_ass(target: Track | None, native: Track | None, settings: Settings, as
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
     ]
     events = []
+    play_w = round(1080 * aspect)
+    ruby_done = False
+    tl_cues = filter_cues(target, settings)
+    if settings.get("ass_furigana", True) and target is not None and target.lang in ("ja", "") and tl_cues:
+        from . import asslayout
+        from . import dictionary as dictmod
+
+        try:
+            ruby = asslayout.layout_ruby_events(
+                [c for c in tl_cues if c.kind != "sign"], "TL", "TL-MT", "TL-Ruby", "TL-Ruby-MT", ja_font, ja_size,
+                True, play_w, 1080, ja_margin, 80, dictionary=dictmod.shared(), fmt_time=fmt_ass_time)
+        except Exception:  # font tools missing, unreadable font: plain lines are still fine
+            ruby = []
+        if ruby:
+            events += ruby
+            ruby_done = True
     for track, prefix, layer in ((target, "TL", 1), (native, "NL", 0)):
         for c in filter_cues(track, settings):
+            if prefix == "TL" and ruby_done and c.kind != "sign":
+                continue
             st = f"{prefix}-Sign" if c.kind == "sign" else (f"{prefix}-MT" if c.mt else prefix)
             events.append((c.start, layer, f"Dialogue: {layer},{fmt_ass_time(c.start)},{fmt_ass_time(c.end)},"
                                            f"{st},,0,0,0,,{_ass_text(c.text)}"))

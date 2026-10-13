@@ -181,6 +181,7 @@ def test_merge_segments_never_early_or_late():
 
 def test_ass_output_keeps_independent_timing(tmp_path):
     s = Settings(tmp_path / "s.json")
+    s["ass_furigana"] = False
     ja = Track([Cue(1000, 2500, "こんにちは"), Cue(3000, 4000, "看板", kind="sign")], "ja")
     en = Track([Cue(1100, 2600, "Hello {there}", mt=True)], "en")
     text = dual.write_ass(ja, en, s)
@@ -222,3 +223,18 @@ def test_filler_detection():
         assert subs.is_filler(t), t
     for t in ["え？ 本当？", "待って", "（ヴァッシュ）行くぞ", "What is that?!", "お前は誰だ"]:
         assert not subs.is_filler(t), t
+
+
+def test_ass_furigana_layout_and_reread(tmp_path):
+    s = Settings(tmp_path / "s.json")
+    long = "様子を見に行った者たちからな連絡が途絶えてしまったんだよ本当にどうしようもないなあ" * 2
+    ja = Track([Cue(1000, 2500, "日本語を勉強する"), Cue(3000, 5000, long)], "ja")
+    en = Track([Cue(1000, 2500, "I study Japanese")], "en")
+    text = dual.write_ass(ja, en, s)
+    ruby = [l for l in text.splitlines() if ",TL-Ruby," in l]
+    assert any(l.endswith("にほんご") for l in ruby) and any(l.endswith("べんきょう") for l in ruby)
+    rows = [l for l in text.splitlines() if ",TL,ds-row," in l]
+    assert len(rows) >= 3 and all("\\pos(" in l for l in rows)  # the long line wrapped onto 2+ rows
+    back = [c for c in subs.parse(text) if subs.detect_lang(c.text) == "ja"]
+    assert [c.text.replace("\n", "") for c in back] == ["日本語を勉強する", long]
+    assert all(c.kind == "dialogue" for c in back)

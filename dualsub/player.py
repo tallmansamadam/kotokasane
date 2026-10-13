@@ -11,6 +11,7 @@ from __future__ import annotations
 import bisect
 import os
 import random
+import re
 import threading
 import time
 import tkinter as tk
@@ -20,7 +21,8 @@ from pathlib import Path
 from tkinter import ttk
 
 from . import dictionary as dictmod
-from . import media, nlp, scenes
+from . import align, grammar, media, nlp, scenes
+from . import kanji as kanjimod
 from .config import Settings
 from .pipeline import video_key
 from .study import IGNORED, KNOWN, LEARNING, NEW, Study
@@ -170,7 +172,11 @@ class PlayerTab(ttk.Frame):
         self.var_furi = tk.BooleanVar(value=bool(self.settings["furigana"]))
         self.var_native = tk.StringVar(value=self.settings["native_mode"])
         self.var_rate = tk.StringVar(value="1.0")
-        for text, var, tip in (("Gate", self.var_gate, "Scene Gate: drill new words before each scene (G)"),
+        self.var_match = tk.BooleanVar(value=bool(self.settings.get("match_colors", True)))
+        self.var_grammar = tk.BooleanVar(value=bool(self.settings.get("grammar_panel", False)))
+        for text, var, tip in (("Grammar", self.var_grammar, "Grammar notes for the current line in the sidebar (N)"),
+                               ("Match", self.var_match, "Colour each Japanese word and its English counterpart alike (M)"),
+                               ("Gate", self.var_gate, "Scene Gate: drill new words before each scene (G)"),
                                ("Auto-pause", self.var_autopause, "Pause at the end of every line (Q)"),
                                ("Furigana", self.var_furi, "Readings over kanji (F)")):
             c = tk.Checkbutton(row, text=text, variable=var, command=self._options_changed, bg=PANEL, fg=FG,
@@ -188,26 +194,58 @@ class PlayerTab(ttk.Frame):
         self.offset_lbl = tk.Label(row, text="", bg=PANEL, fg=DIM, font=("Segoe UI", 9))
         self.offset_lbl.pack(side="right", padx=6)
 
-        side = tk.Frame(self, bg=PANEL, width=330)
+        side = tk.Frame(self, bg=PANEL, width=350)
         side.grid(row=0, column=1, sticky="ns")
         side.grid_propagate(False)
-        side.rowconfigure(1, weight=1)
+        side.rowconfigure(0, weight=1)
         side.columnconfigure(0, weight=1)
-        self.info_lbl = tk.Label(side, text="", bg=PANEL, fg=DIM, justify="left", anchor="w",
-                                 font=("Segoe UI", 9), wraplength=310)
+        self.side_tabs = ttk.Notebook(side)
+        self.side_tabs.grid(row=0, column=0, sticky="nsew")
+        tr = tk.Frame(self.side_tabs, bg=PANEL)
+        tr.rowconfigure(1, weight=1)
+        tr.columnconfigure(0, weight=1)
+        self.side_tabs.add(tr, text=" Transcript ")
+        self.info_lbl = tk.Label(tr, text="", bg=PANEL, fg=DIM, justify="left", anchor="w",
+                                 font=("Segoe UI", 9), wraplength=320)
         self.info_lbl.grid(row=0, column=0, sticky="ew", padx=8, pady=6)
-        self.transcript = ttk.Treeview(side, columns=("t", "text"), show="headings", selectmode="browse")
+        self.transcript = ttk.Treeview(tr, columns=("t", "text"), show="headings", selectmode="browse")
         self.transcript.heading("t", text="time")
         self.transcript.heading("text", text="line")
         self.transcript.column("t", width=56, stretch=False)
-        self.transcript.column("text", width=250)
+        self.transcript.column("text", width=260)
         self.transcript.tag_configure("mt", foreground="#3d7fb8")
         self.transcript.tag_configure("locked", foreground="#999999")
         self.transcript.grid(row=1, column=0, sticky="nsew")
-        sb = ttk.Scrollbar(side, command=self.transcript.yview)
+        sb = ttk.Scrollbar(tr, command=self.transcript.yview)
         sb.grid(row=1, column=1, sticky="ns")
         self.transcript.configure(yscrollcommand=sb.set)
         self.transcript.bind("<Double-1>", self._on_transcript_click)
+
+        gr = tk.Frame(self.side_tabs, bg="#fbfbfd")
+        gr.rowconfigure(0, weight=1)
+        gr.columnconfigure(0, weight=1)
+        self.side_tabs.add(gr, text=" Grammar ")
+        self.grammar_txt = tk.Text(gr, wrap="word", bg="#fbfbfd", relief="flat", font=("Segoe UI", 10), padx=10,
+                                   pady=8, cursor="arrow")
+        self.grammar_txt.grid(row=0, column=0, sticky="nsew")
+        gsb = ttk.Scrollbar(gr, command=self.grammar_txt.yview)
+        gsb.grid(row=0, column=1, sticky="ns")
+        self.grammar_txt.configure(yscrollcommand=gsb.set)
+        g = self.grammar_txt
+        g.tag_configure("line", font=("Yu Gothic UI", 15, "bold"), spacing3=4)
+        g.tag_configure("en", foreground="#666", font=("Segoe UI", 9), spacing3=8)
+        g.tag_configure("name", font=("Yu Gothic UI", 11, "bold"), foreground="#283593", spacing1=8)
+        g.tag_configure("level", font=("Segoe UI", 8), foreground="#999")
+        g.tag_configure("meaning", font=("Segoe UI", 10, "italic"))
+        g.tag_configure("note", foreground="#444", font=("Segoe UI", 9), lmargin1=10, lmargin2=10)
+        g.tag_configure("dim", foreground="#999", font=("Segoe UI", 9))
+        self.explain_btn = ttk.Button(gr, text="Explain this line with Claude", command=self._explain_line)
+        self.explain_btn.grid(row=1, column=0, columnspan=2, sticky="ew", padx=6, pady=6)
+        self._grammar_line = None
+        # select before binding: the notebook reports its first selection when it is first shown,
+        # and that must agree with the saved toggle
+        self.side_tabs.select(1 if self.var_grammar.get() else 0)
+        self.side_tabs.bind("<<NotebookTabChanged>>", self._side_tab_changed)
 
     def bind_keys(self, root: tk.Tk):
         def k(seq, fn):
@@ -225,6 +263,8 @@ class PlayerTab(ttk.Frame):
         k("<f>", lambda: (self.var_furi.set(not self.var_furi.get()), self._options_changed()))
         k("<q>", lambda: (self.var_autopause.set(not self.var_autopause.get()), self._options_changed()))
         k("<g>", lambda: (self.var_gate.set(not self.var_gate.get()), self._options_changed()))
+        k("<n>", lambda: (self.var_grammar.set(not self.var_grammar.get()), self._options_changed()))
+        k("<m>", lambda: (self.var_match.set(not self.var_match.get()), self._options_changed()))
         k("<bracketleft>", lambda: self.nudge("tl", -100))
         k("<bracketright>", lambda: self.nudge("tl", 100))
         k("<braceleft>", lambda: self.nudge("nl", -100))
@@ -420,7 +460,10 @@ class PlayerTab(ttk.Frame):
         self.settings["furigana"] = self.var_furi.get()
         self.settings["native_mode"] = self.var_native.get()
         self.settings["scene_gate"] = self.var_gate.get()
+        self.settings["match_colors"] = self.var_match.get()
+        self.settings["grammar_panel"] = self.var_grammar.get()
         self.settings.save()
+        self.side_tabs.select(1 if self.var_grammar.get() else 0)
         self._fill_transcript()
         self._render(force=True)
 
@@ -500,8 +543,21 @@ class PlayerTab(ttk.Frame):
     def _draw(self, tl: list[Cue], nl: list[Cue], scene: int | None):
         cv = self.canvas
         cv.delete("all")
+        self._hide_card()
         width = max(200, cv.winfo_width())
-        colors = self._vocab_colors(scene)
+        gate_colors = self._vocab_colors(scene)
+        native_text = " ".join(c.text.replace("\n", " ") for c in nl)
+        # colour pairs: Japanese word (by object) <-> English character spans
+        word_colors: dict[int, str] = {}
+        en_spans: list[tuple[int, int, str]] = []
+        all_words = [w for cue in tl for line in cue.text.split("\n") for w in self._analyze(line)]
+        if self.var_match.get() and native_text and all_words:
+            for p in align.align(all_words, native_text, dictmod.shared(), reserved=gate_colors):
+                word_colors[id(all_words[p.jp_index])] = p.color
+                en_spans += [(a, b, p.color) for a, b in p.en_spans]
+        for w in all_words:
+            if w.lemma in gate_colors:
+                word_colors[id(w)] = gate_colors[w.lemma]
         y = 10
         ruby_h = self.ruby_font.metrics("linespace") if self.var_furi.get() else 0
         line_h = self.jp_font.metrics("linespace")
@@ -516,29 +572,57 @@ class PlayerTab(ttk.Frame):
                         cv.create_text(x - 8, y + ruby_h + line_h / 2, text=badge, anchor="e",
                                        fill=MT_FG if badge == "MT" else ASR_FG, font=("Segoe UI", 8, "bold"))
                     for word, w in row:
-                        self._draw_word(word, x, y, ruby_h, line_h, colors, cue)
+                        self._draw_word(word, x, y, ruby_h, line_h, word_colors.get(id(word)),
+                                        word.lemma in gate_colors, cue)
                         x += w
                     y += ruby_h + line_h + 2
         mode = self.var_native.get()
         if nl and mode != "hide":
-            text = "\n".join(c.text.replace("\n", " ") for c in nl)
             show = mode == "show" or self.reveal_native
             fg = MT_FG if any(c.mt for c in nl) else "#d6d6d6"
             if show:
-                cv.create_text(width / 2, y + 4, text=text, anchor="n", fill=fg, font=self.en_font,
-                               width=width - 60, justify="center", tags=("native",))
+                y = self._draw_native(native_text, en_spans, y + 4, width, fg)
             else:
-                w = min(width - 80, self.en_font.measure(text) + 20)
+                w = min(width - 80, self.en_font.measure(native_text) + 20)
                 cv.create_rectangle(width / 2 - w / 2, y + 2, width / 2 + w / 2, y + 26, fill="#2a2f3a",
                                     outline="", tags=("native",))
                 cv.create_text(width / 2, y + 14, text="English: hover or press E", fill=DIM,
                                font=("Segoe UI", 9), tags=("native",))
+                y += 30
             cv.tag_bind("native", "<Enter>", lambda e: self._hover_native(True))
             cv.tag_bind("native", "<Leave>", lambda e: self._hover_native(False))
-        need = y + 40
+        need = y + 30
         if abs(int(cv.cget("height")) - need) > 4 and need > 120:
-            cv.configure(height=min(need, 320))
+            cv.configure(height=min(need, 340))
         self._draw_legend(scene)
+        self._update_grammar(tl, native_text)
+
+    def _draw_native(self, text: str, spans, y: float, width: int, fg: str) -> float:
+        """English line word by word so matched words can carry their pair colour."""
+        cv = self.canvas
+        space = self.en_font.measure(" ")
+        rows, row, row_w = [], [], 0
+        for m in re.finditer(r"\S+", text):
+            ww = self.en_font.measure(m.group(0))
+            if row and row_w + space + ww > width - 60:
+                rows.append((row, row_w))
+                row, row_w = [], 0
+            row_w += (space if row else 0) + ww
+            row.append((m, ww))
+        if row:
+            rows.append((row, row_w))
+        lh = self.en_font.metrics("linespace")
+        for row, row_w in rows:
+            x = (width - row_w) / 2
+            for m, ww in row:
+                color = next((c for a, b, c in spans if a < m.end() and m.start() < b), None)
+                cv.create_text(x, y, text=m.group(0), anchor="nw", fill=color or fg, font=self.en_font,
+                               tags=("native",))
+                if color:
+                    cv.create_line(x, y + lh, x + ww, y + lh, fill=color, width=1, tags=("native",))
+                x += ww + space
+            y += lh + 2
+        return y
 
     def _hover_native(self, on):
         if self.var_native.get() == "hover" and self.reveal_native != on:
@@ -571,10 +655,10 @@ class PlayerTab(ttk.Frame):
             total += max(self.jp_font.measure(piece), self.ruby_font.measure(ruby) if ruby else 0)
         return total
 
-    def _draw_word(self, w: nlp.Word, x, y, ruby_h, line_h, colors, cue):
+    def _draw_word(self, w: nlp.Word, x, y, ruby_h, line_h, color, strong, cue):
+        """`color`: pair/drill colour for this word; `strong`: it's a Scene Gate word (thick underline)."""
         cv = self.canvas
         tag = f"w{id(w)}_{x:.0f}_{y}"
-        color = colors.get(w.lemma)
         status = self.statuses.get(w.lemma, NEW)
         fg = color or FG
         font = self.jp_font
@@ -588,15 +672,128 @@ class PlayerTab(ttk.Frame):
             x += pw
         if w.is_content:
             if color:
-                cv.create_line(x0, y + ruby_h + line_h, x, y + ruby_h + line_h, fill=color, width=3, tags=(tag,))
+                cv.create_line(x0, y + ruby_h + line_h, x, y + ruby_h + line_h, fill=color, width=3 if strong else 1,
+                               tags=(tag,))
             elif status in STATUS_COLORS:
                 cv.create_line(x0 + 2, y + ruby_h + line_h, x - 2, y + ruby_h + line_h, fill=STATUS_COLORS[status],
                                width=1, dash=(2, 2) if status == NEW else None, tags=(tag,))
             hit = cv.create_rectangle(x0, y, x, y + ruby_h + line_h, outline="", fill="", tags=(tag,))
             cv.tag_lower(hit)
             cv.tag_bind(tag, "<Button-1>", lambda e, w=w, c=cue: self.show_lookup(w, c, e))
-            cv.tag_bind(tag, "<Enter>", lambda e, t=tag: cv.configure(cursor="hand2"))
-            cv.tag_bind(tag, "<Leave>", lambda e: cv.configure(cursor=""))
+            cv.tag_bind(tag, "<Enter>", lambda e, w=w, c=cue, box=(x0, y, x, y + ruby_h + line_h):
+                        self._hover_word(w, c, box))
+            cv.tag_bind(tag, "<Leave>", lambda e: self._leave_word())
+
+    # ---------------------------------------------------------------------- hover card
+
+    _card = None
+    _card_job = None
+
+    def _hover_word(self, w, cue, box):
+        self.canvas.configure(cursor="hand2")
+        if self._card_job:
+            self.after_cancel(self._card_job)
+            self._card_job = None
+        if self._card is not None and self._card.word is w:
+            self._card.keep()
+            return
+
+        def show():
+            self._card_job = None
+            self._hide_card()
+            x = self.canvas.winfo_rootx() + box[0]
+            y = self.canvas.winfo_rooty() + box[1]
+            self._card = WordCard(self, w, cue, x, y, box[3] - box[1])
+
+        self._card_job = self.after(350, show)
+
+    def _leave_word(self):
+        self.canvas.configure(cursor="")
+        if self._card_job:
+            self.after_cancel(self._card_job)
+            self._card_job = None
+        if self._card is not None:
+            self._card.leave_soon()
+
+    def _hide_card(self):
+        if self._card is not None:
+            try:
+                self._card.destroy()
+            except tk.TclError:
+                pass
+            self._card = None
+
+    # -------------------------------------------------------------------- grammar panel
+
+    def _side_tab_changed(self, e=None):
+        on = self.side_tabs.index("current") == 1
+        if on != self.var_grammar.get():
+            self.var_grammar.set(on)
+            self.settings["grammar_panel"] = on
+            self.settings.save()
+        if on:
+            self._grammar_line = None
+            self._render(force=True)
+
+    def _update_grammar(self, tl: list[Cue], native: str):
+        if not self.var_grammar.get() or not tl:
+            return
+        line = " ".join(c.text.replace("\n", " ") for c in tl)
+        if line == self._grammar_line:
+            return
+        self._grammar_line = line
+        self._grammar_native = native
+        g = self.grammar_txt
+        g.configure(state="normal")
+        g.delete("1.0", "end")
+        g.insert("end", line + "\n", ("line",))
+        if native:
+            g.insert("end", native + "\n", ("en",))
+        points = grammar.analyze(line)
+        palette = ["#fff3c4", "#d7f5dd", "#dbeafe", "#fde2e4", "#ede0ff", "#ffe6cc"]
+        for k, p in enumerate(points):
+            tag = f"hl{k}"
+            g.tag_configure(tag, background=palette[k % len(palette)])
+            g.tag_add(tag, f"1.{p.start}", f"1.{p.end}")
+            g.insert("end", f"{line[p.start:p.end]}  ", (tag, "name"))
+            g.insert("end", p.name + "  ", ("name",))
+            if p.level:
+                g.insert("end", p.level, ("level",))
+            g.insert("end", "\n" + p.meaning + "\n", ("meaning",))
+            g.insert("end", p.note + "\n", ("note",))
+        if not points:
+            g.insert("end", "\nNo grammar patterns recognised in this line.\n", ("dim",))
+        g.insert("end", "\nHover a word in the subtitles for its breakdown; click it for the dictionary and cards.\n",
+                 ("dim",))
+        g.configure(state="disabled")
+
+    def _explain_line(self):
+        line, native = self._grammar_line, getattr(self, "_grammar_native", "")
+        if not line:
+            return
+        g = self.grammar_txt
+        g.configure(state="normal")
+        g.insert("end", "\nAsking Claude…\n", ("dim",))
+        g.configure(state="disabled")
+
+        def work():
+            try:
+                text = grammar.explain_with_claude(line, native, self.settings)
+            except Exception as e:
+                text = f"Couldn't get an explanation: {e}"
+
+            def show():
+                if self._grammar_line != line:
+                    return
+                g.configure(state="normal")
+                g.insert("end", "\n── Claude ──\n", ("name",))
+                g.insert("end", text + "\n", ("note",))
+                g.configure(state="disabled")
+                g.see("end")
+
+            self.app.call(show)
+
+        threading.Thread(target=work, daemon=True).start()
 
     def _draw_legend(self, scene):
         for ch in self.legend.winfo_children():
@@ -764,6 +961,155 @@ class PlayerTab(ttk.Frame):
 
 
 # ----------------------------------------------------------------------------- popups
+
+
+class WordCard(tk.Toplevel):
+    """Hover card for a Japanese word: meaning, how the word is built, and each kanji with its
+    readings, meanings and animated stroke order."""
+
+    BG = "#fdfdfd"
+
+    def __init__(self, player: "PlayerTab", w: nlp.Word, cue: Cue, x: int, y: int, word_h: int):
+        super().__init__(player)
+        self.player, self.word = player, w
+        self.overrideredirect(True)
+        self.attributes("-topmost", True)
+        self.configure(bg=self.BG, highlightthickness=1, highlightbackground="#c8c8c8")
+        self._leave_job = None
+        self._anims = []
+        bg = self.BG
+        d = dictmod.shared()
+        entries = d.lookup(w.lemma, w.lemma_reading, 2) if d else []
+        e0 = entries[0] if entries else None
+        head = tk.Frame(self, bg=bg)
+        head.pack(fill="x", padx=12, pady=(10, 0))
+        tk.Label(head, text=w.lemma, font=("Yu Gothic UI", 20, "bold"), bg=bg).pack(side="left")
+        tk.Label(head, text=f"  {e0.reading if e0 else w.lemma_reading}", font=("Yu Gothic UI", 12), fg="#555",
+                 bg=bg).pack(side="left", anchor="s", pady=(0, 3))
+        if e0 and e0.senses and e0.senses[0]["pos"]:
+            tk.Label(head, text="  " + ", ".join(e0.senses[0]["pos"][:2]), font=("Segoe UI", 8), fg="#999",
+                     bg=bg).pack(side="left", anchor="s", pady=(0, 5))
+        body = tk.Frame(self, bg=bg)
+        body.pack(fill="x", padx=12)
+        if e0:
+            for i, sense in enumerate(e0.senses[:3], 1):
+                tk.Label(body, text=f"{i}. " + "; ".join(sense["gloss"][:4]), bg=bg, font=("Segoe UI", 10),
+                         wraplength=420, justify="left").pack(anchor="w")
+        elif d is None:
+            tk.Label(body, text="Dictionary not installed (Settings tab)", bg=bg, fg="#a33").pack(anchor="w")
+        else:
+            tk.Label(body, text="(no dictionary entry)", bg=bg, fg="#888").pack(anchor="w")
+
+        parts = grammar.breakdown(w, d)
+        if len(parts) > 1 or (parts and w.text != w.lemma):
+            tk.Label(self, text="How it's built", bg=bg, fg="#283593", font=("Segoe UI", 9, "bold")).pack(
+                anchor="w", padx=12, pady=(8, 0))
+            bd = tk.Frame(self, bg=bg)
+            bd.pack(fill="x", padx=16)
+            for piece, desc in parts:
+                row = tk.Frame(bd, bg=bg)
+                row.pack(fill="x")
+                tk.Label(row, text=piece, width=6, anchor="w", bg=bg, font=("Yu Gothic UI", 11, "bold")).pack(side="left")
+                tk.Label(row, text=desc, bg=bg, font=("Segoe UI", 9), wraplength=360, justify="left").pack(side="left")
+
+        chars = list(dict.fromkeys(ch for ch in w.lemma if nlp.KANJI.match(ch)))[:4]
+        if chars:
+            tk.Label(self, text="Kanji", bg=bg, fg="#283593", font=("Segoe UI", 9, "bold")).pack(anchor="w", padx=12,
+                                                                                          pady=(8, 0))
+            kdb = kanjimod.shared()
+            for ch in chars:
+                k = kdb.get(ch) if kdb else None
+                row = tk.Frame(self, bg=bg)
+                row.pack(fill="x", padx=12, pady=3)
+                cv = tk.Canvas(row, width=84, height=84, bg="white", highlightthickness=1, highlightbackground="#ddd")
+                cv.pack(side="left")
+                info = tk.Frame(row, bg=bg)
+                info.pack(side="left", fill="x", padx=8)
+                if k is None:
+                    cv.create_text(42, 42, text=ch, font=("Yu Gothic UI", 40))
+                    tk.Label(info, text="Kanji details and stroke order: Settings → Download kanji data",
+                             bg=bg, fg="#888", font=("Segoe UI", 9), wraplength=300, justify="left").pack(anchor="w")
+                    continue
+                tk.Label(info, text=", ".join(k.meanings[:5]), bg=bg, font=("Segoe UI", 10, "bold"), wraplength=320,
+                         justify="left").pack(anchor="w")
+                if k.on:
+                    tk.Label(info, text="On: " + "、".join(k.on[:4]), bg=bg, font=("Yu Gothic UI", 10)).pack(anchor="w")
+                if k.kun:
+                    tk.Label(info, text="Kun: " + "、".join(k.kun[:4]), bg=bg, font=("Yu Gothic UI", 10)).pack(anchor="w")
+                meta = [f"{k.strokes} strokes"]
+                if k.grade:
+                    meta.append(f"grade {k.grade}" if k.grade <= 6 else "secondary school" if k.grade == 8 else "jinmeiyō")
+                if k.jlpt:
+                    meta.append(f"old JLPT {k.jlpt}")
+                if k.freq:
+                    meta.append(f"#{k.freq} most common")
+                tk.Label(info, text=" · ".join(meta), bg=bg, fg="#888", font=("Segoe UI", 8)).pack(anchor="w")
+                if k.paths:
+                    self._animate(cv, k.paths)
+                else:
+                    cv.create_text(42, 42, text=ch, font=("Yu Gothic UI", 40))
+        tk.Label(self, text="click the word for word status and flashcards", bg=bg, fg="#aaa",
+                 font=("Segoe UI", 8)).pack(anchor="e", padx=10, pady=(6, 6))
+        self.bind("<Enter>", lambda e: self.keep())
+        self.bind("<Leave>", lambda e: self.leave_soon())
+        self.update_idletasks()
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        cw, ch_ = self.winfo_width(), self.winfo_height()
+        top = y - ch_ - 8 if y - ch_ - 8 > 0 else y + word_h + 8
+        self.geometry(f"+{int(max(0, min(x, sw - cw - 8)))}+{int(max(0, min(top, sh - ch_ - 8)))}")
+
+    def _animate(self, cv: tk.Canvas, paths: list[str]):
+        """Draw strokes one after another (numbered), pause, then start again."""
+        scale = 84 / 109
+        strokes = [[(px * scale, py * scale) for px, py in kanjimod.path_points(d_)] for d_ in paths]
+        for pts in strokes:  # faint full character underneath
+            if len(pts) > 1:
+                cv.create_line(*[c for p in pts for c in p], fill="#e6e6e6", width=4, capstyle="round", smooth=True)
+        state = {"stroke": 0, "point": 1}
+
+        def step():
+            if not self.winfo_exists():
+                return
+            k, n = state["stroke"], state["point"]
+            if k >= len(strokes):
+                state.update(stroke=0, point=1)
+                cv.after(1400, lambda: (cv.delete("anim"), step()))
+                return
+            pts = strokes[k]
+            if n == 1 and pts:
+                cv.create_text(pts[0][0] - 4, pts[0][1] - 4, text=str(k + 1), fill="#c0392b", font=("Segoe UI", 7),
+                               tags=("anim",))
+            if n < len(pts):
+                cv.create_line(pts[n - 1][0], pts[n - 1][1], pts[n][0], pts[n][1], fill="#222", width=4,
+                               capstyle="round", tags=("anim",))
+                state["point"] = n + 1
+                cv.after(12, step)
+            else:
+                state.update(stroke=k + 1, point=1)
+                cv.after(140, step)
+
+        cv.after(200, step)
+
+    def keep(self):
+        if self._leave_job:
+            self.after_cancel(self._leave_job)
+            self._leave_job = None
+
+    def leave_soon(self):
+        self.keep()
+        self._leave_job = self.after(250, self._close)
+
+    def _close(self):
+        try:
+            x, y = self.winfo_pointerxy()
+            if self.winfo_rootx() <= x <= self.winfo_rootx() + self.winfo_width() and \
+                    self.winfo_rooty() <= y <= self.winfo_rooty() + self.winfo_height():
+                return
+        except tk.TclError:
+            pass
+        if self.player._card is self:
+            self.player._card = None
+        self.destroy()
 
 
 class LookupPopup(tk.Toplevel):

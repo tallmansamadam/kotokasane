@@ -283,8 +283,14 @@ _SONG_STYLE = re.compile(r"kara|song|lyric|^op|^ed|op[ _-]|ed[ _-]|opening|endin
 _DIALOGUE_STYLE = re.compile(r"default|main|dial|italic|flash|thought|narrat|top|alt|overlap|internal", re.I)
 
 
+_OWN_STYLE = re.compile(r"^(TL|NL)(-MT)?$")  # dualsub's own dual-subtitle styles
+_RUBY_STYLE = re.compile(r"ruby|furigana|reading", re.I)
+
+
 def classify_style(style: str, raw_text: str = "") -> str:
     s = style.strip()
+    if _OWN_STYLE.match(s):
+        return "dialogue"
     if _DIALOGUE_STYLE.search(s) and not _SONG_STYLE.match(s):
         return "dialogue"
     if _SONG_STYLE.search(s):
@@ -327,6 +333,12 @@ def parse_ass(text: str) -> list[Cue]:
         except (KeyError, ValueError):
             continue
         style = rec.get("style", "").strip()
+        if _RUBY_STYLE.search(style):
+            continue  # furigana annotations; readings are regenerated where needed
+        prev = cues[-1] if cues else None
+        if rec.get("name", "").strip() == "ds-row" and prev and (prev.start, prev.end, prev.style) == (start, end, style):
+            prev.text += "\n" + body  # one cue laid out as several positioned rows (furigana layout)
+            continue
         cues.append(Cue(start, end, body, style=style, kind=classify_style(style, raw)))
     return cues
 

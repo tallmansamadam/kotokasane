@@ -63,6 +63,7 @@ DEFAULTS = {
     "sync": "auto",  # auto | reference | audio | none
     "piecewise_sync": True,
     # output
+    "ass_furigana": True,  # readings over kanji in .ass / VLC / burned-in output
     "layout": "stacked",  # stacked (both at bottom) | split (native on top)
     "include_signs": False,
     "include_songs": True,

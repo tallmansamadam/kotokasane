@@ -35,6 +35,9 @@ class Token:
     reading: str  # hiragana
     pos: str
     pos2: str
+    ctype: str = ""  # conjugation type (五段・カ行, 一段, ...)
+    form: str = ""  # conjugation form (連用形, 命令ｒｏ, 仮定形, ...)
+    start: int = 0  # char offset in the analysed text
 
 
 @dataclass
@@ -66,11 +69,16 @@ _ATTACH_POS2 = {"接尾", "非自立"}
 
 def tokenize(text: str) -> list[Token]:
     out = []
+    pos = 0
     for t in tokenizer().tokenize(text):
         parts = t.part_of_speech.split(",")
         reading = t.reading if t.reading and t.reading != "*" else t.surface
         base = t.base_form if t.base_form and t.base_form != "*" else t.surface
-        out.append(Token(t.surface, base, kata_to_hira(reading), parts[0], parts[1] if len(parts) > 1 else ""))
+        at = text.find(t.surface, pos)
+        at = pos if at < 0 else at
+        pos = at + len(t.surface)
+        out.append(Token(t.surface, base, kata_to_hira(reading), parts[0], parts[1] if len(parts) > 1 else "",
+                         t.infl_type if t.infl_type != "*" else "", t.infl_form if t.infl_form != "*" else "", at))
     return out
 
 

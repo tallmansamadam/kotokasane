@@ -650,6 +650,12 @@ class SettingsTab(ttk.Frame):
         r += 1
         ttk.Button(inner, text="Download JMdict (~10 MB)", command=self.download_dict).grid(row=r, column=0, sticky="w", padx=10)
         r += 1
+        self.kanji_lbl = ttk.Label(inner, text="")
+        self.kanji_lbl.grid(row=r, column=0, columnspan=2, sticky="w", padx=10, pady=(8, 0))
+        r += 1
+        ttk.Button(inner, text="Download kanji data + stroke order (~5 MB)", command=self.download_kanji).grid(
+            row=r, column=0, sticky="w", padx=10)
+        r += 1
         ttk.Label(inner, text="Integrations", font=("Segoe UI", 11, "bold")).grid(row=r, column=0, sticky="w", pady=(12, 2))
         r += 1
         ttk.Button(inner, text="Install VLC extension", command=app.install_vlc).grid(row=r, column=0, sticky="w", padx=10)
@@ -660,8 +666,25 @@ class SettingsTab(ttk.Frame):
         self._dict_status()
 
     def _dict_status(self):
+        from . import kanji as kanjimod
+
         self.dict_lbl.configure(text=("Installed. " + dictmod.ATTRIBUTION) if dictmod.installed()
                                 else "Not installed: needed for word lookups and the Scene Gate.")
+        self.kanji_lbl.configure(text=("Kanji data installed. " + kanjimod.ATTRIBUTION) if kanjimod.installed()
+                                 else "Kanji data not installed: needed for kanji details and stroke order.")
+
+    def download_kanji(self):
+        from . import kanji as kanjimod
+
+        def work():
+            try:
+                kanjimod.download(progress=self.app.status)
+                kanjimod._shared = None
+            except Exception as e:
+                self.app.status(f"Kanji data download failed: {e}")
+            self.app.call(self._dict_status)
+
+        threading.Thread(target=work, daemon=True).start()
 
     def save(self):
         s = self.app.settings

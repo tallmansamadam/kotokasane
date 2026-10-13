@@ -237,6 +237,10 @@ def cmd_dict(args):
 
     if args.action == "download":
         dictionary.download(progress=lambda m: print(m, flush=True))
+    elif args.action == "kanji":
+        from . import kanji
+
+        kanji.download(progress=lambda m: print(m, flush=True))
     elif args.action == "lookup":
         d = dictionary.Dictionary()
         for e in d.lookup(args.word):
@@ -342,7 +346,8 @@ def main(argv=None):
     xp.set_defaults(fn=cmd_export)
 
     d = sub.add_parser("dict", help="Japanese dictionary (JMdict)")
-    d.add_argument("action", choices=["download", "lookup"])
+    d.add_argument("action", choices=["download", "kanji", "lookup"],
+                   help="download: JMdict; kanji: KANJIDIC2 + KanjiVG stroke order; lookup WORD")
     d.add_argument("word", nargs="?")
     d.set_defaults(fn=cmd_dict)
 
