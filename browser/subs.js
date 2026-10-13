@@ -1,5 +1,5 @@
-// Subtitle parsing for the browser (mirrors dualsub/subs.py). All times are integer milliseconds.
-const DualSubParse = (() => {
+// Subtitle parsing for the browser (mirrors kotokasane/subs.py). All times are integer milliseconds.
+const KotokasaneParse = (() => {
   function parseTime(s) {
     const m = String(s).trim().match(/^(?:(\d+):)?(\d{1,2}):(\d{1,2})(?:[,.:](\d{1,3}))?$/);
     if (!m) return NaN;

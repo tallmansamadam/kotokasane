@@ -1,8 +1,8 @@
-// DualSub overlay: shows a Japanese and an English track over the page's main <video>, in sync with
+// Kotokasane overlay: shows a Japanese and an English track over the page's main <video>, in sync with
 // video.currentTime (frame-accurate via requestVideoFrameCallback where available).
 (() => {
-  if (window.__dualsubContent) return;
-  window.__dualsubContent = true;
+  if (window.__kotokasaneContent) return;
+  window.__kotokasaneContent = true;
 
   const state = {
     tracks: [],          // {id, label, lang, cues, source}
@@ -40,7 +40,7 @@
 
   function addTrack(cues, label, url, lang) {
     if (!cues || cues.length < 3) return null;
-    lang = lang || DualSubParse.detectLang(cues, url);
+    lang = lang || KotokasaneParse.detectLang(cues, url);
     const sig = cues.length + ":" + cues[0].start + ":" + cues[cues.length - 1].end + ":" + lang;
     if (state.tracks.some((t) => t.sig === sig)) return null;
     const t = { id: nextId++, label: label || url || "track", lang, cues, sig, source: url ? "page" : "file" };
@@ -54,9 +54,9 @@
 
   window.addEventListener("message", (e) => {
     const d = e.data;
-    if (!d || d.__dualsub !== "captured") return;
+    if (!d || d.__kotokasane !== "captured") return;
     try {
-      const cues = DualSubParse.parse(d.text);
+      const cues = KotokasaneParse.parse(d.text);
       const name = decodeURIComponent((d.url.split("?")[0].split("/").pop() || "subtitles")).slice(0, 60);
       addTrack(cues, name, d.url);
     } catch (err) { /* not subtitles after all */ }
@@ -66,10 +66,10 @@
     if (!video) return;
     for (const tt of video.textTracks || []) {
       if (tt.mode === "disabled") tt.mode = "hidden"; // loads cues without showing them
-      if (!tt.cues || tt.cues.length < 3 || tt.__dualsubTaken) continue;
+      if (!tt.cues || tt.cues.length < 3 || tt.__kotokasaneTaken) continue;
       const cues = [...tt.cues].map((c) => ({ start: Math.round(c.startTime * 1000), end: Math.round(c.endTime * 1000),
         text: (c.text || "").replace(/<[^>]+>/g, ""), kind: "dialogue" })).filter((c) => c.text);
-      if (addTrack(cues, tt.label || tt.language || "text track", "", (tt.language || "").slice(0, 2))) tt.__dualsubTaken = true;
+      if (addTrack(cues, tt.label || tt.language || "text track", "", (tt.language || "").slice(0, 2))) tt.__kotokasaneTaken = true;
     }
   }
 
@@ -113,7 +113,7 @@
   function ensureOverlay() {
     if (overlay) return;
     overlay = document.createElement("div");
-    overlay.id = "dualsub-overlay";
+    overlay.id = "kotokasane-overlay";
     tlBox = document.createElement("div");
     tlBox.className = "ds-tl";
     nlBox = document.createElement("div");
@@ -130,7 +130,7 @@
     });
     document.documentElement.appendChild(overlay);
     toast = document.createElement("div");
-    toast.id = "dualsub-toast";
+    toast.id = "kotokasane-toast";
     document.documentElement.appendChild(toast);
   }
 
@@ -298,7 +298,7 @@
     let html = `<div class="ds-h"><b>${escapeHtml(w.lemma)}</b> <span class="ds-rd">${escapeHtml(e0 ? e0.reading : w.lemma_reading)}</span>` +
       (pos ? ` <span class="ds-pos">${escapeHtml(pos)}</span>` : "") + `</div>`;
     if (e0) html += e0.senses.slice(0, 3).map((s, i) => `<div class="ds-s">${i + 1}. ${escapeHtml(s.gloss.slice(0, 4).join("; "))}</div>`).join("");
-    else html += `<div class="ds-s ds-dim">${info.dictionary_installed ? "(no dictionary entry)" : "Dictionary not installed (DualSub → Settings)"}</div>`;
+    else html += `<div class="ds-s ds-dim">${info.dictionary_installed ? "(no dictionary entry)" : "Dictionary not installed (Kotokasane → Settings)"}</div>`;
     const bd = w.breakdown || [];
     if (bd.length > 1 || (bd.length && w.text !== w.lemma)) {
       html += `<div class="ds-sec">How it's built</div><table class="ds-bd">` +
@@ -322,7 +322,7 @@
             (k.on && k.on.length ? `<div>On: ${escapeHtml(k.on.join("、"))}</div>` : "") +
             (k.kun && k.kun.length ? `<div>Kun: ${escapeHtml(k.kun.join("、"))}</div>` : "") +
             `<div class="ds-dim">${escapeHtml(meta.join(" · "))}</div>`
-            : `<span class="ds-dim">${info.kanji_installed ? "" : "Kanji details: DualSub → Settings → Download kanji data"}</span>`) +
+            : `<span class="ds-dim">${info.kanji_installed ? "" : "Kanji details: Kotokasane → Settings → Download kanji data"}</span>`) +
           `</div></div>`;
       }
     }
@@ -505,11 +505,11 @@
     "[class*='captions-overlay']", "[class*='subtitle-container']", "[class*='SubtitleContainer']",
   ];
   function applySiteHiding() {
-    let style = document.getElementById("dualsub-hide-site");
+    let style = document.getElementById("kotokasane-hide-site");
     if (!state.opts.hideSite) { if (style) style.remove(); return; }
     if (!style) {
       style = document.createElement("style");
-      style.id = "dualsub-hide-site";
+      style.id = "kotokasane-hide-site";
       document.documentElement.appendChild(style);
     }
     style.textContent = SITE_SUB_SELECTORS.join(",") + "{visibility:hidden !important}" +
@@ -535,14 +535,14 @@
     else if (msg.type === "opts") { Object.assign(state.opts, msg.opts); saveOpts(); applySiteHiding(); lastKey = ""; }
     else if (msg.type === "offset") { state.offsets[msg.slot] += msg.delta; lastKey = ""; }
     else if (msg.type === "addText") {
-      const t = addTrack(DualSubParse.parse(msg.text), msg.name, "", msg.lang);
+      const t = addTrack(KotokasaneParse.parse(msg.text), msg.name, "", msg.lang);
       if (t && msg.slot) state[msg.slot] = t.id;
       reply({ ok: !!t });
       return false;
     }
     else if (msg.type === "addCues") {
       const t = addTrack(msg.cues, msg.name, "", msg.lang);
-      if (t) { t.source = msg.source || "dualsub"; if (msg.slot) state[msg.slot] = t.id; }
+      if (t) { t.source = msg.source || "kotokasane"; if (msg.slot) state[msg.slot] = t.id; }
     }
     else if (msg.type === "pageTracks") {
       // the site's own tracks: these define the stream's timing, used to sync fetched subtitles

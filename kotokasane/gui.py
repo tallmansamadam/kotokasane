@@ -1,4 +1,4 @@
-"""DualSub desktop app: study player, subtitle builder, flashcard review and settings."""
+"""Kotokasane desktop app: study player, subtitle builder, flashcard review and settings."""
 
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ SUB_EXTS = {".srt", ".ass", ".ssa", ".vtt"}
 class App(_Base):
     def __init__(self, video: str | None = None, start_ms: int = 0, tab: str = ""):
         super().__init__()
-        self.title(f"DualSub {VERSION}: Japanese study player")
+        self.title(f"Kotokasane {VERSION}: Japanese study player")
         self.geometry("1360x860")
         self.minsize(1000, 640)
         self.settings = Settings()
@@ -118,7 +118,7 @@ class App(_Base):
 
             self.server = serve_in_thread(self.settings, gui=self)
         except OSError:
-            self.server = None  # port busy: another instance (or `dualsub serve`) already serves
+            self.server = None  # port busy: another instance (or `kotokasane serve`) already serves
 
     # ------------------------------------------------------------------------ actions
 
@@ -308,7 +308,7 @@ class BuilderTab(ttk.Frame):
             return
         video = video or self.video_var.get().strip()
         if not video or not Path(video).exists():
-            messagebox.showwarning("DualSub", "Choose a video file first.")
+            messagebox.showwarning("Kotokasane", "Choose a video file first.")
             return
         s = self.app.settings
         s["sync"], s["asr"] = self.sync_var.get(), self.asr_var.get()
@@ -421,7 +421,7 @@ class BuilderTab(ttk.Frame):
     def extract_embedded(self):
         video = self.video_var.get().strip()
         if not video or not Path(video).exists():
-            messagebox.showwarning("DualSub", "Choose a video file first.")
+            messagebox.showwarning("Kotokasane", "Choose a video file first.")
             return
         from .extract import extract
 
@@ -436,7 +436,7 @@ class BuilderTab(ttk.Frame):
     def export_video(self, do_hardsub: bool, do_softsub: bool):
         video = self.video_var.get().strip()
         if not video or not Path(video).exists():
-            messagebox.showwarning("DualSub", "Choose a video file first.")
+            messagebox.showwarning("Kotokasane", "Choose a video file first.")
             return
         from .export import export
 
@@ -757,8 +757,8 @@ class SettingsTab(ttk.Frame):
 
 
 def main(video: str | None = None, start_ms: int = 0, tab: str = ""):
-    """The Qt interface when PySide6 is installed (set DUALSUB_TK=1 for the classic Tk one)."""
-    if not os.environ.get("DUALSUB_TK"):
+    """The Qt interface when PySide6 is installed (set KOTOKASANE_TK=1 for the classic Tk one)."""
+    if not os.environ.get("KOTOKASANE_TK"):
         try:
             from .qt.app import main as qt_main
         except ImportError:

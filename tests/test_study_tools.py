@@ -1,4 +1,4 @@
-from dualsub import align, dictionary, grammar, kanji, nlp
+from kotokasane import align, dictionary, grammar, kanji, nlp
 from test_nlp import FIXTURE
 
 

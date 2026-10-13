@@ -1,8 +1,8 @@
 import random
 
-from dualsub import dictionary, scenes
-from dualsub.study import KNOWN, LEARNING, Study
-from dualsub.subs import Cue
+from kotokasane import dictionary, scenes
+from kotokasane.study import KNOWN, LEARNING, Study
+from kotokasane.subs import Cue
 from test_nlp import FIXTURE
 
 

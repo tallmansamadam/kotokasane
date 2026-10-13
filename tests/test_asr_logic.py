@@ -2,8 +2,8 @@
 
 import numpy as np
 
-from dualsub import asr, timing
-from dualsub.subs import Cue
+from kotokasane import asr, timing
+from kotokasane.subs import Cue
 
 
 def W(s, e, t):

@@ -1,5 +1,5 @@
 <!doctype html>
-<html><head><meta charset="utf-8"><title>DualSub overlay harness</title>
+<html><head><meta charset="utf-8"><title>Kotokasane overlay harness</title>
 <link rel="stylesheet" href="../overlay.css">
 <style>body{background:#222;color:#ccc;font:14px sans-serif;margin:20px} video{width:800px;display:block}</style>
 <script>
@@ -8,7 +8,7 @@ if (location.search.includes('timerraf')) window.requestAnimationFrame = (cb) =>
 // Minimal chrome.* shim so the content script runs on a normal page.
 window.chrome = {
   storage: { local: { get: (k, cb) => cb({}), set: () => {} } },
-  // ?server=PORT routes calls to a DualSub server started with this page's origin allowed (tests only)
+  // ?server=PORT routes calls to a Kotokasane server started with this page's origin allowed (tests only)
   runtime: { sendMessage: (m, cb) => {
                const port = new URLSearchParams(location.search).get("server");
                if (!port || m.type !== "server") return cb && cb({ error: "no app in harness" });
@@ -29,7 +29,7 @@ async function feed() {
   const set = new URLSearchParams(location.search).get("set") || "";
   for (const f of [`ja${set}.vtt`, `en${set}.vtt`]) {
     const text = await (await fetch(f)).text();
-    window.postMessage({ __dualsub: "captured", url: location.href.replace("harness.html", f), text }, "*");
+    window.postMessage({ __kotokasane: "captured", url: location.href.replace("harness.html", f), text }, "*");
   }
   document.getElementById("status").textContent = "fed";
 }

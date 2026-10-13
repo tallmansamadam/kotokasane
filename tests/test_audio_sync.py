@@ -12,8 +12,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from dualsub import subs, timing
-from dualsub.subs import Cue
+from kotokasane import subs, timing
+from kotokasane.subs import Cue
 
 LINES = [
     "お前は誰だ", "ちょっと待ってくれよ", "そんなこと、知るわけないだろう", "今日はいい天気ですね",

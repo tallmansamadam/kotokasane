@@ -1,9 +1,9 @@
 --[[
-DualSub for VLC 3: Japanese + English subtitles for the video that's playing.
+Kotokasane for VLC 3: Japanese + English subtitles for the video that's playing.
 
-View menu -> "DualSub (日本語 + English)". The heavy lifting (finding, syncing, translating)
-is done by the DualSub companion server on 127.0.0.1; this extension starts it if needed,
-asks it for the dual subtitle file and loads that into VLC. Installed by `dualsub install-vlc`.
+View menu -> "Kotokasane (日本語 + English)". The heavy lifting (finding, syncing, translating)
+is done by the Kotokasane companion server on 127.0.0.1; this extension starts it if needed,
+asks it for the dual subtitle file and loads that into VLC. Installed by `kotokasane install-vlc`.
 ]]
 
 local dlg, status_lbl, auto_cb
@@ -12,10 +12,10 @@ local info = nil
 
 function descriptor()
   return {
-    title = "DualSub (日本語 + English)",
+    title = "Kotokasane (日本語 + English)",
     version = "0.1.0",
-    author = "dualsub",
-    shortdesc = "DualSub",
+    author = "kotokasane",
+    shortdesc = "Kotokasane",
     description = "Find, sync and load Japanese + English subtitles for language study.",
     capabilities = { "input-listener" }
   }
@@ -26,7 +26,7 @@ end
 local function set_status(text)
   if status_lbl then status_lbl:set_text(text) end
   if dlg then dlg:update() end
-  vlc.msg.info("[dualsub] " .. text)
+  vlc.msg.info("[kotokasane] " .. text)
 end
 
 local function read_file(path)
@@ -56,7 +56,7 @@ end
 
 local function load_info()
   local appdata = os.getenv("APPDATA") or ""
-  local body = read_file(appdata .. "\\dualsub\\server.json")
+  local body = read_file(appdata .. "\\kotokasane\\server.json")
   if not body then return nil end
   local t = { token = json_string(body, "token"), port = tonumber(body:match('"port"%s*:%s*(%d+)')) or 47321 }
   local launch = body:match('"launch"%s*:%s*%[(.-)%]')
@@ -95,10 +95,10 @@ local function ensure_server()
   if http_get("/status") then return true end
   info = load_info()
   if not info or #info.launch == 0 then
-    set_status("DualSub isn't set up: run  python -m dualsub install-vlc")
+    set_status("Kotokasane isn't set up: run  python -m kotokasane install-vlc")
     return false
   end
-  set_status("Starting DualSub…")
+  set_status("Starting Kotokasane…")
   local cmd = 'start "" /b "' .. info.launch[1] .. '"'
   for i = 2, #info.launch do cmd = cmd .. " " .. info.launch[i] end
   os.execute(cmd)
@@ -106,7 +106,7 @@ local function ensure_server()
     sleep(0.5)
     if http_get("/status") then return true end
   end
-  set_status("Couldn't start DualSub (try running: python -m dualsub serve)")
+  set_status("Couldn't start Kotokasane (try running: python -m kotokasane serve)")
   return false
 end
 
@@ -129,11 +129,11 @@ local function build(force)
   set_status("Looking for subtitles…")
   local body = http_get("/build?path=" .. urlencode(path) .. "&force=" .. (force and "1" or "0"))
   local job = body and json_string(body, "job")
-  if not job then set_status("DualSub server error") return end
+  if not job then set_status("Kotokasane server error") return end
   for _ = 1, 1800 do
     sleep(1)
     local r = http_get("/job?id=" .. job)
-    if not r then set_status("Lost connection to DualSub") return end
+    if not r then set_status("Lost connection to Kotokasane") return end
     local state = json_string(r, "state")
     local last = nil
     for line in r:gmatch('"([^"]-)"%s*[,%]]') do last = line end
@@ -164,13 +164,13 @@ local function open_player()
   if t > 100000 then t = t / 1000000 end -- VLC 3 reports microseconds
   vlc.playlist.pause()
   http_get("/open?path=" .. urlencode(path) .. "&time=" .. string.format("%.2f", t))
-  set_status("Opened in the DualSub study player")
+  set_status("Opened in the Kotokasane study player")
 end
 
 -- ------------------------------------------------------------------------------ VLC hooks
 
 function activate()
-  dlg = vlc.dialog("DualSub")
+  dlg = vlc.dialog("Kotokasane")
   dlg:add_label("<b>Japanese + English subtitles</b>", 1, 1, 3, 1)
   dlg:add_button("Load dual subtitles", function() build(false) end, 1, 2, 1, 1)
   dlg:add_button("Rebuild", function() build(true) end, 2, 2, 1, 1)

@@ -53,7 +53,7 @@ def write_ass(target: Track | None, native: Track | None, settings: Settings, as
                 f"100,100,0,0,1,{outline},1.2,{align},80,80,{margin},1")
 
     lines = [
-        "[Script Info]", "; written by dualsub - target language uses the TL styles, native the NL styles",
+        "[Script Info]", "; written by kotokasane - target language uses the TL styles, native the NL styles",
         "ScriptType: v4.00+", f"PlayResX: {round(1080 * aspect)}", "PlayResY: 1080", "WrapStyle: 0",
         "ScaledBorderAndShadow: yes", "YCbCr Matrix: None", "",
         "[V4+ Styles]", fmt,

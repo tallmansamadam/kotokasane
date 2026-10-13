@@ -3,7 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "dualsub"
+name = "kotokasane"
 version = "0.1.0"
 description = "Dual Japanese/English subtitles and a study player for learning Japanese from anime"
 requires-python = ">=3.10"
@@ -25,16 +25,16 @@ asr = ["faster-whisper"]
 dev = ["pytest"]
 
 [project.scripts]
-dualsub = "dualsub.cli:main"
+kotokasane = "kotokasane.cli:main"
 
 [project.gui-scripts]
-dualsub-gui = "dualsub.gui:main"
+kotokasane-gui = "kotokasane.gui:main"
 
 [tool.setuptools]
-packages = ["dualsub", "dualsub.qt"]
+packages = ["kotokasane", "kotokasane.qt"]
 
 [tool.setuptools.package-data]
-dualsub = ["vlc_ext/*.lua"]
+kotokasane = ["vlc_ext/*.lua"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

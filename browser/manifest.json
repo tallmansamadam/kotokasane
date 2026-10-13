@@ -1,12 +1,12 @@
 {
   "manifest_version": 3,
-  "name": "DualSub: Japanese + English subtitles",
+  "name": "Kotokasane: Japanese + English subtitles",
   "version": "0.1.0",
-  "description": "Dual Japanese/English subtitles on any HTML5 video, with furigana, word lookup and flashcards via the DualSub app.",
+  "description": "Dual Japanese/English subtitles on any HTML5 video, with furigana, word lookup and flashcards via the Kotokasane app.",
   "permissions": ["storage", "activeTab"],
   "host_permissions": ["<all_urls>", "http://127.0.0.1/*"],
   "background": { "service_worker": "background.js" },
-  "action": { "default_popup": "popup.html", "default_title": "DualSub" },
+  "action": { "default_popup": "popup.html", "default_title": "Kotokasane" },
   "content_scripts": [
     {
       "matches": ["<all_urls>"],

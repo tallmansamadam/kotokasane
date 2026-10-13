@@ -1,4 +1,4 @@
-# DualSub: Japanese + English subtitles for studying with anime
+# Kotokasane: Japanese + English subtitles for studying with anime
 
 Finds, syncs and merges Japanese and English subtitles for a video. When one language is missing it
 builds the Japanese track from the video's Japanese audio (speech recognition) or translates the
@@ -8,20 +8,20 @@ other track. Then you watch with them in a study player, in VLC, or in the brows
 python -m pip install -e .            # from this folder
 python -m pip install faster-whisper  # optional: Japanese speech recognition (GPU recommended)
 python -m pip install anthropic       # optional: Claude translation
-python -m dualsub                     # opens the app (Qt interface; DUALSUB_TK=1 for the classic Tk one)
+python -m kotokasane                     # opens the app (Qt interface; KOTOKASANE_TK=1 for the classic Tk one)
 ```
 
 ## Pieces
 
 | | |
 |---|---|
-| **App** (`python -m dualsub`) | Player, subtitle builder, flashcard review and settings in one window |
+| **App** (`python -m kotokasane`) | Player, subtitle builder, flashcard review and settings in one window |
 | **Study player** | VLC-powered video with clickable Japanese subtitles: furigana, JMdict lookups, known/learning word colours, hide-until-hover English, line-by-line navigation, auto-pause, flashcards with audio + screenshot, and **Scene Gate** |
-| **VLC extension** | `python -m dualsub install-vlc`, restart VLC, then *View → DualSub*. Builds and loads the dual `.ass` for whatever's playing; "Open in Study Player" continues at the same time |
+| **VLC extension** | `python -m kotokasane install-vlc`, restart VLC, then *View → Kotokasane*. Builds and loads the dual `.ass` for whatever's playing; "Open in Study Player" continues at the same time |
 | **Browser extension** | `chrome://extensions` → Developer mode → *Load unpacked* → the `browser` folder. Overlays both languages on any HTML5 video, captures the site's own subtitle files, and (with the app running) adds furigana, lookups and flashcards |
-| **Extract** | `python -m dualsub extract <video or folder>` saves the subtitle tracks inside videos as `<video>.<lang>.srt/.ass` next to them (language detected from the text; picture-based Blu-ray/DVD tracks are reported) |
-| **Export** | `python -m dualsub export <video>` writes `<video>.dual-hardsub.mp4` (both languages burned in, GPU-encoded, plays anywhere) and `<video>.dual.mkv` (original video/audio untouched + Japanese SRT, English SRT and a combined track). Also on the app's Subtitles tab |
-| **CLI** | `build`, `transcribe`, `sync`, `merge`, `translate`, `handoff`, `search`, `serve`: see `python -m dualsub -h` |
+| **Extract** | `python -m kotokasane extract <video or folder>` saves the subtitle tracks inside videos as `<video>.<lang>.srt/.ass` next to them (language detected from the text; picture-based Blu-ray/DVD tracks are reported) |
+| **Export** | `python -m kotokasane export <video>` writes `<video>.dual-hardsub.mp4` (both languages burned in, GPU-encoded, plays anywhere) and `<video>.dual.mkv` (original video/audio untouched + Japanese SRT, English SRT and a combined track). Also on the app's Subtitles tab |
+| **CLI** | `build`, `transcribe`, `sync`, `merge`, `translate`, `handoff`, `search`, `serve`: see `python -m kotokasane -h` |
 
 ## Where subtitles come from (best first)
 
@@ -31,7 +31,7 @@ python -m dualsub                     # opens the app (Qt interface; DUALSUB_TK=
    exist, each is synced against your video and the best fit wins.
 3. **Speech recognition** of the Japanese audio track (Whisper, `kotoba-whisper` by default) when
    no human Japanese subtitle exists, or always if you choose. Lines are tagged *ASR*. Whisper's own
-   timestamps are unreliable with this model, so DualSub cuts the audio into utterances (Silero VAD)
+   timestamps are unreliable with this model, so Kotokasane cuts the audio into utterances (Silero VAD)
    and only asks Whisper for each utterance's words; line starts are then placed on detected speech.
    On Trigun ep. 21 against Netflix's Japanese subtitles: 89% of the transcribed text matches, 74% of
    Netflix's dialogue is recovered, line starts median +83 ms (94% within 1 s). On a GTX 1660 Super
@@ -40,11 +40,11 @@ python -m dualsub                     # opens the app (Qt interface; DUALSUB_TK=
    Machine-translated lines are always marked (blue/amber, "MT") and can't become flashcards by default.
    Order: Claude (context-aware, keeps each character's voice) → DeepL → Google (free, no context, flat
    register). Or set the translator to `manual` and translate in a Claude chat with no API key:
-   the job files land in `%APPDATA%\dualsub\handoff\`, and `CLAUDE.md` has the rules Claude follows.
+   the job files land in `%APPDATA%\kotokasane\handoff\`, and `CLAUDE.md` has the rules Claude follows.
 
 ## Timing
 
-Downloaded subtitles rarely match your exact release. DualSub re-times them against a reference that
+Downloaded subtitles rarely match your exact release. Kotokasane re-times them against a reference that
 is known to match the video:
 
 - **Coarse**: correlation against the video's own subtitle track (robust to music) or detected speech,
@@ -85,7 +85,7 @@ The dictionary is JMdict (EDRDG, CC BY-SA 4.0): *Settings → Download JMdict* (
 
 ## Data
 
-Everything lives in `%APPDATA%\dualsub`: `settings.json`, `study.db` (words, cards, scene unlocks),
+Everything lives in `%APPDATA%\kotokasane`: `settings.json`, `study.db` (words, cards, scene unlocks),
 `jmdict.db`, `media/` (card audio and screenshots), `handoff/`, `cache/`. The companion server
 listens on 127.0.0.1:47321 and only answers browser extensions and callers holding the token in
 `server.json` (the VLC extension).

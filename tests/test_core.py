@@ -3,9 +3,9 @@ import random
 import numpy as np
 import pytest
 
-from dualsub import dual, handoff, names, subs, timing
-from dualsub.config import Settings
-from dualsub.subs import Cue, Track
+from kotokasane import dual, handoff, names, subs, timing
+from kotokasane.config import Settings
+from kotokasane.subs import Cue, Track
 
 
 # ------------------------------------------------------------------------------------ parsing

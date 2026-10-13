@@ -2,8 +2,8 @@
 // site's own player downloads (WebVTT, TTML/DFXP, ASS, SRT, YouTube timedtext) and hands their text
 // to content.js. Nothing is sent anywhere else.
 (() => {
-  if (window.__dualsubSniffer) return;
-  window.__dualsubSniffer = true;
+  if (window.__kotokasaneSniffer) return;
+  window.__kotokasaneSniffer = true;
 
   const URL_HINT = /\.(vtt|webvtt|srt|ass|ssa|ttml|dfxp|ttml2)(\?|$)|timedtext|subtitle|caption|\/subs?\/|texttrack/i;
   const TYPE_HINT = /text\/vtt|ttml|dfxp|x-subrip|text\/x-ssa|text\/plain/i;
@@ -12,7 +12,7 @@
 
   function post(url, text) {
     if (!text || text.length > MAX || !BODY_HINT.test(text.slice(0, 400))) return;
-    window.postMessage({ __dualsub: "captured", url: String(url), text }, "*");
+    window.postMessage({ __kotokasane: "captured", url: String(url), text }, "*");
   }
 
   const origFetch = window.fetch;
@@ -31,13 +31,13 @@
   const origOpen = XMLHttpRequest.prototype.open;
   const origSend = XMLHttpRequest.prototype.send;
   XMLHttpRequest.prototype.open = function (method, url) {
-    this.__dualsubUrl = url;
+    this.__kotokasaneUrl = url;
     return origOpen.apply(this, arguments);
   };
   XMLHttpRequest.prototype.send = function () {
     this.addEventListener("load", () => {
       try {
-        const url = String(this.__dualsubUrl || "");
+        const url = String(this.__kotokasaneUrl || "");
         const type = this.getResponseHeader("content-type") || "";
         if (!(URL_HINT.test(url) || TYPE_HINT.test(type))) return;
         if (this.responseType === "" || this.responseType === "text") post(url, this.responseText);

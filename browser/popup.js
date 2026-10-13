@@ -70,7 +70,7 @@ $("find").onclick = async () => {
   status.textContent = "Searching…";
   const tracks = (await toTab({ type: "pageTracks" })) || [];
   const start = await server("/fetch", { title: $("title").value, episode: $("episode").value, tracks });
-  if (!start.job) { status.textContent = start.error || "DualSub app not running"; return; }
+  if (!start.job) { status.textContent = start.error || "Kotokasane app not running"; return; }
   for (let i = 0; i < 600; i++) {
     await new Promise((r) => setTimeout(r, 1000));
     const j = await server("/job?id=" + start.job);
@@ -78,7 +78,7 @@ $("find").onclick = async () => {
     if (j.state !== "done") { status.textContent = "Failed: " + (j.error || j.state); return; }
     const res = j.result;
     for (const [lang, t] of Object.entries(res.tracks)) {
-      await toTab({ type: "addCues", cues: t.cues, name: t.source, lang, source: "dualsub",
+      await toTab({ type: "addCues", cues: t.cues, name: t.source, lang, source: "kotokasane",
         slot: lang === "ja" ? "tl" : "nl" });
     }
     status.textContent = Object.entries(res.sync).map(([k, v]) => `${k}: ${v}`).join(" · ") || "No subtitles found";

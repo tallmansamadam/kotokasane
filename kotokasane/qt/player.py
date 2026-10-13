@@ -1092,7 +1092,7 @@ class PlayerPage(QWidget):
             import vlc
 
             args = ["--no-sub-autodetect-file", "--no-video-title-show", "--quiet", "--no-spu", "--no-osd"]
-            if os.environ.get("DUALSUB_NO_AUDIO"):
+            if os.environ.get("KOTOKASANE_NO_AUDIO"):
                 args.append("--aout=adummy")
             if not self.settings.get("hw_decoding", False):  # D3D11VA can starve its frame pool and freeze the picture
                 args.append("--avcodec-hw=none")

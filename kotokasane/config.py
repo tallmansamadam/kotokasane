@@ -1,4 +1,4 @@
-"""Settings and per-user data locations (%APPDATA%\\dualsub on Windows)."""
+"""Settings and per-user data locations (%APPDATA%\\kotokasane on Windows)."""
 
 from __future__ import annotations
 
@@ -9,19 +9,28 @@ import sys
 import threading
 from pathlib import Path
 
-APP = "dualsub"
+APP = "kotokasane"
 VERSION = "0.1.0"
 PORT = 47321  # local companion server (AnkiConnect owns 8765)
 
 
+OLD_APP = "dualsub"  # the project's working name; its data folder is moved over on first run
+
+
 def data_dir() -> Path:
-    base = os.environ.get("DUALSUB_HOME")
+    base = os.environ.get("KOTOKASANE_HOME")
     if base:
         p = Path(base)
-    elif sys.platform == "win32":
-        p = Path(os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming")) / APP
     else:
-        p = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")) / APP
+        root = Path(os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming")) if sys.platform == "win32" \
+            else Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
+        p = root / APP
+        old = root / OLD_APP
+        if not p.exists() and old.is_dir():
+            try:
+                old.rename(p)  # dictionary, kanji data, flashcards, settings, caches
+            except OSError:
+                pass
     p.mkdir(parents=True, exist_ok=True)
     return p
 
@@ -80,7 +89,7 @@ DEFAULTS = {
     "scene_gate": True,
     "gate_words": 6,
     "mine_from_mt": False,
-    "anki_deck": "DualSub",
+    "anki_deck": "Kotokasane",
 }
 
 
@@ -95,6 +104,8 @@ class Settings:
                 self.values.update(json.loads(self.path.read_text("utf-8")))
             except (OSError, ValueError):
                 pass
+        if self.values.get("anki_deck") == "DualSub":  # old default name
+            self.values["anki_deck"] = "Kotokasane"
 
     def __getitem__(self, key):
         return self.values.get(key, DEFAULTS.get(key))
@@ -128,7 +139,7 @@ def server_info() -> dict:
     if not info.get("port"):
         info["port"] = PORT
         changed = True
-    launch = [_pythonw(), "-m", "dualsub", "serve"]
+    launch = [_pythonw(), "-m", "kotokasane", "serve"]
     if info.get("launch") != launch:
         info["launch"] = launch
         changed = True

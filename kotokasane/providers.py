@@ -23,7 +23,7 @@ from .names import episode_from_filename, parse_name, title_similarity
 
 SUB_EXTS = {".srt", ".ass", ".ssa", ".vtt", ".ttml", ".dfxp"}
 ARCHIVE_EXTS = {".zip", ".rar", ".7z"}
-UA = f"dualsub/{VERSION}"
+UA = f"kotokasane/{VERSION}"
 
 
 @dataclass
@@ -364,7 +364,7 @@ class OpenSubtitlesProvider:
 
     def __init__(self, api_key: str, username: str = "", password: str = ""):
         self.http = _session()
-        self.http.headers.update({"Api-Key": api_key, "User-Agent": f"dualsub v{VERSION}",
+        self.http.headers.update({"Api-Key": api_key, "User-Agent": f"kotokasane v{VERSION}",
                                   "Accept": "application/json"})
         self.enabled = bool(api_key)
         self.username, self.password = username, password

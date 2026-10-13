@@ -1,4 +1,4 @@
-// Relays requests to the DualSub companion server on 127.0.0.1 (content scripts can't reach it
+// Relays requests to the Kotokasane companion server on 127.0.0.1 (content scripts can't reach it
 // directly because of the page's CORS rules; the extension's own origin is allowed by the server).
 const DEFAULT_PORT = 47321;
 
@@ -18,7 +18,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       });
       reply(await resp.json());
     } catch (e) {
-      reply({ error: "DualSub app not running (start it, or run: python -m dualsub serve)" });
+      reply({ error: "Kotokasane app not running (start it, or run: python -m kotokasane serve)" });
     }
   })();
   return true; // async reply

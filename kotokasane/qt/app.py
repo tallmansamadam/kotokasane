@@ -1,4 +1,4 @@
-"""DualSub main window (Qt): navigation rail + Player, Subtitles, Review and Settings pages."""
+"""Kotokasane main window (Qt): navigation rail + Player, Subtitles, Review and Settings pages."""
 
 from __future__ import annotations
 
@@ -58,7 +58,7 @@ def _page(title: str, subtitle: str = "") -> tuple[QWidget, QVBoxLayout]:
 class MainWindow(QMainWindow):
     def __init__(self, video: str | None = None, start_ms: int = 0):
         super().__init__()
-        self.setWindowTitle(f"DualSub {VERSION}")
+        self.setWindowTitle(f"Kotokasane {VERSION}")
         self.resize(1480, 920)
         self.setMinimumSize(1100, 700)
         self.setAcceptDrops(True)
@@ -368,7 +368,7 @@ class BuilderPage(QWidget):
             return
         video = video or self.video.text().strip()
         if not video or not Path(video).exists():
-            QMessageBox.warning(self, "DualSub", "Choose a video file first.")
+            QMessageBox.warning(self, "Kotokasane", "Choose a video file first.")
             return
         s = self.win.settings
         s["sync"], s["asr"] = self.sync.currentText(), self.asr.currentText()
@@ -457,7 +457,7 @@ class BuilderPage(QWidget):
     def extract(self):
         video = self.video.text().strip()
         if not video or not Path(video).exists():
-            QMessageBox.warning(self, "DualSub", "Choose a video file first.")
+            QMessageBox.warning(self, "Kotokasane", "Choose a video file first.")
             return
         from ..extract import extract
 
@@ -471,7 +471,7 @@ class BuilderPage(QWidget):
     def export(self, hard, soft):
         video = self.video.text().strip()
         if not video or not Path(video).exists():
-            QMessageBox.warning(self, "DualSub", "Choose a video file first.")
+            QMessageBox.warning(self, "Kotokasane", "Choose a video file first.")
             return
         from ..export import export
 
@@ -670,7 +670,7 @@ class ReviewPage(QWidget):
             QMessageBox.warning(self, "Anki", f"Could not reach AnkiConnect (is Anki open with the add-on?)\n\n{e}")
 
     def export_tsv(self):
-        p, _ = QFileDialog.getSaveFileName(self, "Export", "dualsub.tsv", "TSV (*.tsv)")
+        p, _ = QFileDialog.getSaveFileName(self, "Export", "kotokasane.tsv", "TSV (*.tsv)")
         if p:
             n = self.win.study.export_csv(Path(p))
             QMessageBox.information(self, "Export", f"Wrote {n} cards. Copy the 'media' folder into Anki's collection.media.")
@@ -836,7 +836,7 @@ def main(video: str | None = None, start_ms: int = 0, tab: str = ""):
         try:
             import ctypes
 
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("dualsub.app")
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("kotokasane.app")
         except Exception:
             pass
     app = QApplication.instance() or QApplication(sys.argv)

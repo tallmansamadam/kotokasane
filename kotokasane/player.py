@@ -302,7 +302,7 @@ class PlayerTab(ttk.Frame):
             import vlc
 
             args = ["--no-sub-autodetect-file", "--no-video-title-show", "--quiet", "--no-spu", "--no-osd"]
-            if os.environ.get("DUALSUB_NO_AUDIO"):  # automated screenshots: don't touch the user's audio
+            if os.environ.get("KOTOKASANE_NO_AUDIO"):  # automated screenshots: don't touch the user's audio
                 args.append("--aout=adummy")
             self.vlc = vlc.Instance(*args)
             self.mp = self.vlc.media_player_new()

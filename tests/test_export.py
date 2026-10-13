@@ -2,9 +2,9 @@ import subprocess
 
 import pytest
 
-from dualsub import export, extract, media
-from dualsub.config import Settings
-from dualsub.subs import Cue, Track
+from kotokasane import export, extract, media
+from kotokasane.config import Settings
+from kotokasane.subs import Cue, Track
 
 pytestmark = pytest.mark.skipif(not media.ffmpeg_path(), reason="needs ffmpeg")
 

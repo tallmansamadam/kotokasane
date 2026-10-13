@@ -20,10 +20,10 @@ def vlc_extension_dir() -> Path:
 
 def install_vlc() -> str:
     info = server_info()
-    src = Path(__file__).with_name("vlc_ext") / "dualsub.lua"
+    src = Path(__file__).with_name("vlc_ext") / "kotokasane.lua"
     dest_dir = vlc_extension_dir()
     dest_dir.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(src, dest_dir / "dualsub.lua")
-    return (f"Installed {dest_dir / 'dualsub.lua'}.\n"
-            f"Restart VLC, then use View → DualSub (日本語 + English).\n"
+    shutil.copy2(src, dest_dir / "kotokasane.lua")
+    return (f"Installed {dest_dir / 'kotokasane.lua'}.\n"
+            f"Restart VLC, then use View → Kotokasane (日本語 + English).\n"
             f"The extension starts the companion server itself ({' '.join(info['launch'])}).")

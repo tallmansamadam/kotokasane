@@ -7,8 +7,8 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 qt = pytest.importorskip("PySide6.QtWidgets")
 
-from dualsub import nlp  # noqa: E402
-from dualsub.subs import Cue  # noqa: E402
+from kotokasane import nlp  # noqa: E402
+from kotokasane.subs import Cue  # noqa: E402
 
 
 class FakePlayer:
@@ -30,7 +30,7 @@ class FakePlayer:
 
 @pytest.fixture(scope="module")
 def app():
-    from dualsub.qt import theme
+    from kotokasane.qt import theme
 
     a = qt.QApplication.instance() or qt.QApplication([])
     theme.apply(a)
@@ -44,7 +44,7 @@ def render(view, width=1000):
 
 
 def test_fits_and_standard_positions(app):
-    from dualsub.qt.player import SubtitleView
+    from kotokasane.qt.player import SubtitleView
 
     v = SubtitleView(FakePlayer())
     h = v.height()
@@ -58,7 +58,7 @@ def test_fits_and_standard_positions(app):
 
 
 def test_crowded_lines_shrink_instead_of_clipping(app):
-    from dualsub.qt.player import SubtitleView
+    from kotokasane.qt.player import SubtitleView
 
     v = SubtitleView(FakePlayer())
     long = "様子を見に行った者たちからな連絡が途絶えてしまった"

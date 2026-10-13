@@ -190,7 +190,7 @@ class Study:
                 w.writerow(self._card_fields(c))
         return len(cards)
 
-    def export_ankiconnect(self, deck: str = "DualSub", url: str = "http://127.0.0.1:8765") -> int:
+    def export_ankiconnect(self, deck: str = "Kotokasane", url: str = "http://127.0.0.1:8765") -> int:
         """Push cards not yet exported into Anki (needs the AnkiConnect add-on and Anki running)."""
         import base64
 
@@ -213,7 +213,7 @@ class Study:
             front, back = self._card_fields(c)
             try:
                 call("addNote", note={"deckName": deck, "modelName": "Basic", "fields": {"Front": front, "Back": back},
-                                      "tags": ["dualsub"] + ([c.tag] if c.tag else []),
+                                      "tags": ["kotokasane"] + ([c.tag] if c.tag else []),
                                       "options": {"allowDuplicate": False}})
             except RuntimeError as e:
                 if "duplicate" not in str(e):

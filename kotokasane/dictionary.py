@@ -147,7 +147,7 @@ class Dictionary:
     def __init__(self, path: Path | None = None):
         self.path = path or db_path()
         if not self.path.exists():
-            raise FileNotFoundError("dictionary not installed (dualsub dict download)")
+            raise FileNotFoundError("dictionary not installed (kotokasane dict download)")
 
     @property
     def db(self) -> sqlite3.Connection:

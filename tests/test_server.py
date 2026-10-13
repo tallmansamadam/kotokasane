@@ -3,13 +3,13 @@ import threading
 import pytest
 import requests
 
-from dualsub import server
-from dualsub.config import server_info
+from kotokasane import server
+from kotokasane.config import server_info
 
 
 @pytest.fixture()
 def srv(tmp_path, monkeypatch):
-    monkeypatch.setenv("DUALSUB_HOME", str(tmp_path))
+    monkeypatch.setenv("KOTOKASANE_HOME", str(tmp_path))
     s = server.make_server(port=0)
     threading.Thread(target=s.serve_forever, daemon=True).start()
     yield f"http://127.0.0.1:{s.server_address[1]}", server_info()["token"]

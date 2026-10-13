@@ -49,7 +49,7 @@ def _job(fn) -> str:
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = f"dualsub/{VERSION}"
+    server_version = f"kotokasane/{VERSION}"
     settings: Settings
     token: str
     port: int
@@ -74,7 +74,7 @@ class Handler(BaseHTTPRequestHandler):
             return False
         if self.headers.get("Origin"):
             return self._origin_ok()
-        token = params.get("token") or self.headers.get("X-DualSub-Token")
+        token = params.get("token") or self.headers.get("X-Kotokasane-Token")
         return token == self.token
 
     def _send(self, code: int, obj):
@@ -93,7 +93,7 @@ class Handler(BaseHTTPRequestHandler):
         if self._origin_ok():
             self.send_header("Access-Control-Allow-Origin", self.headers["Origin"])
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-DualSub-Token")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Kotokasane-Token")
             self.send_header("Access-Control-Allow-Private-Network", "true")
         self.end_headers()
 
@@ -287,7 +287,7 @@ def make_server(settings: Settings | None = None, port: int | None = None, gui=N
 
 def serve(port: int | None = None):
     srv = make_server(port=port)
-    print(f"dualsub server on http://127.0.0.1:{srv.server_address[1]} (Ctrl+C to stop)")
+    print(f"kotokasane server on http://127.0.0.1:{srv.server_address[1]} (Ctrl+C to stop)")
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

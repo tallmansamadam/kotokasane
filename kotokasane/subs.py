@@ -283,7 +283,7 @@ _SONG_STYLE = re.compile(r"kara|song|lyric|^op|^ed|op[ _-]|ed[ _-]|opening|endin
 _DIALOGUE_STYLE = re.compile(r"default|main|dial|italic|flash|thought|narrat|top|alt|overlap|internal", re.I)
 
 
-_OWN_STYLE = re.compile(r"^(TL|NL)(-MT)?$")  # dualsub's own dual-subtitle styles
+_OWN_STYLE = re.compile(r"^(TL|NL)(-MT)?$")  # kotokasane's own dual-subtitle styles
 _RUBY_STYLE = re.compile(r"ruby|furigana|reading", re.I)
 
 

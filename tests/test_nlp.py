@@ -1,4 +1,4 @@
-from dualsub import dictionary, nlp
+from kotokasane import dictionary, nlp
 
 FIXTURE = """<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE JMdict [

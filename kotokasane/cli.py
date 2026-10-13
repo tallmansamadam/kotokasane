@@ -1,4 +1,4 @@
-"""Command line: `python -m dualsub <command>` (or `dualsub <command>` once installed)."""
+"""Command line: `python -m kotokasane <command>` (or `kotokasane <command>` once installed)."""
 
 from __future__ import annotations
 
@@ -248,7 +248,7 @@ def cmd_dict(args):
 
 
 def main(argv=None):
-    p = argparse.ArgumentParser(prog="dualsub", description="Dual Japanese/English subtitles for study")
+    p = argparse.ArgumentParser(prog="kotokasane", description="Dual Japanese/English subtitles for study")
     p.add_argument("--version", action="version", version=VERSION)
     sub = p.add_subparsers(dest="cmd")
 
