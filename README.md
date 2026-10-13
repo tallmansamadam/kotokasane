@@ -60,7 +60,7 @@ On a real episode the embedded fansub track turned out to show lines ~0.4 s earl
 
 ## Study player keys
 
-`Space` play/pause · `A`/`D` previous/next line · `S` replay line · `E` reveal English ·
+`Space` play/pause · `A`/`D` previous/next line · `S` replay line · `E` reveal English · `B` next audio track ·
 `F` furigana · `Q` auto-pause each line · `G` Scene Gate · `M` colour-match words · `N` grammar sidebar ·
 `[` `]` shift Japanese ±100 ms · `{` `}` shift English · `-`/`+` speed · click a word for the dictionary.
 

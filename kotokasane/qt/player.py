@@ -5,6 +5,7 @@ from __future__ import annotations
 import bisect
 import os
 import random
+import re
 import threading
 import webbrowser
 from functools import lru_cache
@@ -12,7 +13,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QCursor, QFont, QFontMetricsF, QKeySequence, QLinearGradient, QPainter, QPainterPath, QPen, QShortcut
-from PySide6.QtWidgets import (QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton,
+from PySide6.QtWidgets import (QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMenu, QPushButton,
                                QScrollArea, QSizePolicy, QSlider, QTabWidget, QTextBrowser, QToolButton, QTreeWidget,
                                QTreeWidgetItem, QVBoxLayout, QWidget)
 
@@ -915,6 +916,7 @@ class PlayerPage(QWidget):
         self.duration = 0
         self.vlc = self.mp = None
         self.audio_stream = None
+        self._audio_manual = False
         self.paused_for_cue = None
         self.current_tl = None
         self.card: WordCard | None = None
@@ -1039,6 +1041,18 @@ class PlayerPage(QWidget):
         self.volume.setValue(int(self.settings.get("volume", 100)))
         self.volume.valueChanged.connect(self._volume_changed)
         row.addWidget(self.volume)
+        self.audio_btn = QToolButton()
+        self.audio_btn.setText("Audio")
+        self.audio_btn.setToolTip("Audio track: click to cycle (B), arrow to choose")
+        self.audio_btn.setProperty("class", "chip")
+        self.audio_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.audio_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.audio_btn.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
+        self.audio_menu = QMenu(self.audio_btn)
+        self.audio_menu.aboutToShow.connect(self._fill_audio_menu)
+        self.audio_btn.setMenu(self.audio_menu)
+        self.audio_btn.clicked.connect(self.cycle_audio)
+        row.addWidget(self.audio_btn)
         self.speed = QComboBox()
         self.speed.addItems(["0.5×", "0.75×", "0.9×", "1×", "1.1×", "1.25×", "1.5×"])
         self.speed.setCurrentText("1×")
@@ -1136,7 +1150,7 @@ class PlayerPage(QWidget):
 
         for keys, fn in (("Space", self.toggle_play), ("A", self.prev_line), ("Left", self.prev_line),
                          ("D", self.next_line), ("Right", self.next_line), ("S", self.replay_line),
-                         ("Down", self.replay_line), ("E", self._toggle_reveal), ("V", self.toggle_mute),
+                         ("Down", self.replay_line), ("E", self._toggle_reveal), ("V", self.toggle_mute), ("B", self.cycle_audio),
                          ("F", lambda: self._flip("furigana")), ("M", lambda: self._flip("match")),
                          ("K", lambda: self._flip("speak_on_hover")), ("Q", lambda: self._flip("auto_pause")),
                          ("G", lambda: self._flip("scene_gate")), ("N", lambda: self._flip("grammar_panel")),
@@ -1206,6 +1220,7 @@ class PlayerPage(QWidget):
         if self.mp is not None:
             m = self.vlc.media_new(video)
             m.add_option(":sub-track=-1")
+            m.add_option(f":audio-language={AUDIO_LANGS.get(self.tl_lang, self.tl_lang)}")  # never start on the dub
             if not self.settings.get("hw_decoding", False):
                 m.add_option(":avcodec-hw=none")  # per-input too: the instance flag alone isn't always honoured
             self.mp.set_media(m)
@@ -1225,18 +1240,86 @@ class PlayerPage(QWidget):
             self.seek_to(start_ms)
         self.mp.set_rate(float(self.speed.currentText()[:-1]))
 
-    def _select_audio(self):
+    # ------------------------------------------------------------------------- audio tracks
+
+    def _audio_tracks(self) -> list[tuple[int, str]]:
         try:
             tracks = self.mp.audio_get_track_description() or []
         except Exception:
+            return []
+        return [(i, n.decode("utf-8", "replace") if isinstance(n, bytes) else n) for i, n in tracks if i >= 0]
+
+    def _select_audio(self, tries: int = 0):
+        """Pick the track you chose last time for this video, else the study language's. VLC lists the
+        tracks only once the stream is open, so keep trying for a few seconds."""
+        if self.mp is None:
             return
-        tracks = [(i, (n.decode("utf-8", "replace") if isinstance(n, bytes) else n)) for i, n in tracks if i >= 0]
-        for i, name in tracks:
-            if any(k in name.lower() for k in ("japanese", "jpn", "日本語")):
-                self.mp.audio_set_track(i)
-                return
-        if self.audio_stream is not None and self.audio_stream.type_index < len(tracks):
-            self.mp.audio_set_track(tracks[self.audio_stream.type_index][0])
+        tracks = self._audio_tracks()
+        if not tracks:
+            if tries < 24:
+                QTimer.singleShot(250, lambda: self._select_audio(tries + 1))
+            return
+        remembered = self.settings.get("audio_tracks", {}).get(video_key(self.video))
+        want = next((i for i, n in tracks if n == remembered), None) if remembered else None
+        if want is None:
+            words = AUDIO_WORDS.get(self.tl_lang, (self.tl_lang,))
+            want = next((i for i, n in tracks if any(k in n.lower() for k in words)), None)
+        if want is None and self.audio_stream is not None and self.audio_stream.type_index < len(tracks):
+            want = tracks[self.audio_stream.type_index][0]
+        if want is not None and self.mp.audio_get_track() != want:
+            self.mp.audio_set_track(want)
+        self._update_audio_btn()
+        self._audio_manual = False
+        QTimer.singleShot(1500, lambda: self._ensure_audio(want))  # VLC can re-pick its default as the stream starts
+
+    def _ensure_audio(self, want):
+        if self.mp is not None and want is not None and not self._audio_manual and self.mp.audio_get_track() not in (want, -1):
+            self.mp.audio_set_track(want)
+        self._update_audio_btn()
+
+    def cycle_audio(self):
+        if self.mp is None:
+            return
+        tracks = self._audio_tracks()
+        if not tracks:
+            self.app.status("No audio tracks")
+            return
+        ids = [i for i, _ in tracks]
+        cur = self.mp.audio_get_track()
+        nxt = ids[(ids.index(cur) + 1) % len(ids)] if cur in ids else ids[0]
+        self.set_audio(nxt)
+
+    def set_audio(self, track_id: int):
+        names = dict(self._audio_tracks())
+        self._audio_manual = True
+        self.mp.audio_set_track(track_id)
+        if track_id in names:
+            chosen = dict(self.settings.get("audio_tracks") or {})
+            chosen[video_key(self.video)] = names[track_id]
+            self.settings["audio_tracks"] = chosen
+            self.settings.save()
+            self.app.status(f"Audio: {_track_label(names[track_id])}")
+        self.note(f"audio track {track_id}")
+        QTimer.singleShot(200, self._update_audio_btn)
+
+    def _update_audio_btn(self):
+        if self.mp is None:
+            return
+        tracks = self._audio_tracks()
+        names = dict(tracks)
+        cur = self.mp.audio_get_track()
+        self.audio_btn.setText(_track_label(names[cur]) if cur in names else "Audio")
+        self.audio_btn.setToolTip("Audio track: click to cycle (B), arrow to choose\n" +
+                                  "\n".join(("● " if i == cur else "○ ") + _track_label(n) for i, n in tracks))
+
+    def _fill_audio_menu(self):
+        self.audio_menu.clear()
+        cur = self.mp.audio_get_track() if self.mp is not None else None
+        for i, name in self._audio_tracks():
+            act = self.audio_menu.addAction(_track_label(name))
+            act.setCheckable(True)
+            act.setChecked(i == cur)
+            act.triggered.connect(lambda _=False, i=i: self.set_audio(i))
 
     def _find_cuts(self, video):
         cache = Path(self.app.cache_path("cuts", video_key(video) + ".txt"))
@@ -1786,6 +1869,19 @@ def _start_stall_monitor():
     timer.start(500)
     beat()
     _start_stall_monitor.state = (timer, log)  # keep alive
+
+
+AUDIO_LANGS = {"ja": "jpn,ja,jp,japanese", "en": "eng,en,english"}  # for VLC's :audio-language
+AUDIO_WORDS = {"ja": ("japanese", "jpn", "日本語"), "en": ("english", "eng")}
+
+
+def _track_label(name: str) -> str:
+    """VLC's 'English Dub - [English]' -> 'English Dub'; 'Track 2 - [Japanese]' -> 'Japanese'."""
+    m = re.match(r"^(.*?)\s*-\s*\[(.*?)\]$", name)
+    if not m:
+        return name
+    title, lang = m.group(1).strip(), m.group(2).strip()
+    return lang if not title or re.fullmatch(r"Track \d+", title) else title
 
 
 def _esc(s: str) -> str:
