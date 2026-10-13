@@ -113,3 +113,5 @@
 .ds-card svg.ds-strokes path.ds-ghost { stroke: #e6e6e6; }
 .ds-card svg.ds-strokes path.ds-stroke { stroke: #222; }
 .ds-card svg.ds-strokes .ds-num { font: 8px "Segoe UI", sans-serif; fill: #c0392b; }
+.ds-from { margin: -2px 0 6px; font-size: 13px; }
+.ds-from b { font-size: 15px; font-weight: 600; }

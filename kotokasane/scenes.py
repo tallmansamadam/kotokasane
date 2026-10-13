@@ -102,7 +102,7 @@ def vocab_for_scene(scene: Scene, dictionary, statuses: dict[str, str], n: int =
             if w.lemma in found:
                 found[w.lemma].count += 1
                 continue
-            entry = dictionary.best(w.lemma, w.lemma_reading) if dictionary else None
+            entry = dictionary.best(w.lemma, w.lemma_reading, w.pos) if dictionary else None
             if entry is None:
                 continue
             if not nlp.KANJI.search(w.lemma) and entry.kanji and \

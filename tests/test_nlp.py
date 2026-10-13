@@ -60,3 +60,23 @@ def test_romaji_answers():
     assert nlp.same_reading("nihongo", "ニホンゴ")
     assert nlp.same_reading("にほんご", "にほんご")
     assert not nlp.same_reading("nihon", "にほんご")
+
+
+def test_highlighted_word_gets_its_own_entry():
+    """The card explains what's highlighted: the right homograph, set phrases whole, potentials via their verb."""
+    import pytest
+
+    from kotokasane import dictionary as dm
+
+    if not dm.installed():
+        pytest.skip("dictionary not installed")
+    d = dm.shared()
+
+    def entry(line, text):
+        w = next(x for x in nlp.words(line, d) if x.text == text)
+        es, whole = d.for_word(w.text, w.reading, w.lemma, w.lemma_reading, w.pos, 1, len(w.tokens))
+        return (es[0].headword if es else None), whole
+
+    assert entry("全部なっちゃった", "なっちゃった") == ("成る", False)  # not 生る "to bear fruit"
+    assert entry("いただきます", "いただきます") == ("頂きます", True)
+    assert entry("お前とは付き合えねえ", "付き合えねえ") == ("付き合う", False)

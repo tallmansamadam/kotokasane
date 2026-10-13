@@ -283,27 +283,52 @@
     speechSynthesis.speak(u);
   }
 
+  // what the server needs to explain the highlighted text as written (not just its dictionary form)
+  function wordQuery(w) {
+    return { text: w.text, surface_reading: w.reading, lemma: w.lemma, reading: w.lemma_reading, pos: w.pos || "", parts: w.parts || 1 };
+  }
+
+  const toHira = (s) => (s || "").replace(/[ァ-ヶ]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0x60));
+
+  // the highlighted text with its reading, then the dictionary form it comes from
+  function headHtml(w, e0, whole) {
+    const rd = w.reading && w.reading !== toHira(w.text) ? w.reading : "";
+    const pos = whole ? "set phrase" : (e0 && e0.senses[0] && e0.senses[0].pos ? e0.senses[0].pos.slice(0, 2).join(", ") : "");
+    let html = `<div class="ds-h"><b>${escapeHtml(w.text)}</b>` + (rd ? ` <span class="ds-rd">${escapeHtml(rd)}</span>` : "") +
+      (pos ? ` <span class="ds-pos">${escapeHtml(pos)}</span>` : "") + `</div>`;
+    if (!whole && w.text !== w.lemma) {
+      const alt = e0 && e0.headword !== w.lemma ? e0.headword : "";
+      const shown = alt ? (toHira(e0.reading) === toHira(w.lemma_reading) ? `${w.lemma}（${alt}）` : `${w.lemma} → ${alt}`) : w.lemma;
+      const r = e0 ? e0.reading : w.lemma_reading;
+      html += `<div class="ds-from"><span class="ds-dim">dictionary form</span> <b>${escapeHtml(shown)}</b>` +
+        (r && r !== w.lemma ? ` <span class="ds-rd">${escapeHtml(r)}</span>` : "") + `</div>`;
+    }
+    return html;
+  }
+
+  function breakdownHtml(w) {
+    const bd = w.breakdown || [];
+    if (!(bd.length > 1 || (bd.length && w.text !== w.lemma))) return "";
+    return `<div class="ds-sec">How it's built</div><table class="ds-bd">` +
+      bd.map(([piece, desc]) => `<tr><td>${escapeHtml(piece)}</td><td>${escapeHtml(desc)}</td></tr>`).join("") + `</table>`;
+  }
+
   async function showCard(w, span) {
     speak(w.reading || w.text);
-    let info = infoCache.get(w.lemma);
+    const key = w.text + "|" + w.lemma;
+    let info = infoCache.get(key);
     if (!info) {
-      info = await server("/wordinfo", { lemma: w.lemma, reading: w.lemma_reading });
+      info = await server("/wordinfo", wordQuery(w));
       if (!info || info.error) return;
-      infoCache.set(w.lemma, info);
+      infoCache.set(key, info);
     }
     if (!span.isConnected) return;
     hideCard();
     const e0 = (info.entries || [])[0];
-    const pos = e0 && e0.senses[0] && e0.senses[0].pos ? e0.senses[0].pos.slice(0, 2).join(", ") : "";
-    let html = `<div class="ds-h"><b>${escapeHtml(w.lemma)}</b> <span class="ds-rd">${escapeHtml(e0 ? e0.reading : w.lemma_reading)}</span>` +
-      (pos ? ` <span class="ds-pos">${escapeHtml(pos)}</span>` : "") + `</div>`;
+    let html = headHtml(w, e0, info.whole);
     if (e0) html += e0.senses.slice(0, 3).map((s, i) => `<div class="ds-s">${i + 1}. ${escapeHtml(s.gloss.slice(0, 4).join("; "))}</div>`).join("");
     else html += `<div class="ds-s ds-dim">${info.dictionary_installed ? "(no dictionary entry)" : "Dictionary not installed (Kotokasane → Settings)"}</div>`;
-    const bd = w.breakdown || [];
-    if (bd.length > 1 || (bd.length && w.text !== w.lemma)) {
-      html += `<div class="ds-sec">How it's built</div><table class="ds-bd">` +
-        bd.map(([piece, desc]) => `<tr><td>${escapeHtml(piece)}</td><td>${escapeHtml(desc)}</td></tr>`).join("") + `</table>`;
-    }
+    html += breakdownHtml(w);
     if (info.kanji && info.kanji.length) {
       html += `<div class="ds-sec">Kanji</div>`;
       for (const k of info.kanji.slice(0, 4)) {
@@ -377,15 +402,15 @@
   async function lookup(w, cue, anchor) {
     document.querySelectorAll(".ds-popup").forEach((p) => p.remove());
     if (video && !video.paused) video.pause();
-    const r = await server("/lookup", { lemma: w.lemma, reading: w.lemma_reading });
+    const r = await server("/lookup", wordQuery(w));
     const pop = document.createElement("div");
     pop.className = "ds-popup";
     const entries = (r && r.entries) || [];
     const head = entries[0];
-    pop.innerHTML = `<div class="ds-h"><b>${escapeHtml(w.lemma)}</b> 【${escapeHtml(head ? head.reading : w.lemma_reading)}】</div>` +
+    pop.innerHTML = headHtml(w, head, r && r.whole) +
       (entries.length ? entries.map((e, k) => (k ? `<div class="ds-alt">${escapeHtml(e.headword)}【${escapeHtml(e.reading)}】</div>` : "") +
         e.senses.slice(0, 4).map((s, i) => `<div class="ds-s">${i + 1}. ${escapeHtml(s.gloss.slice(0, 4).join("; "))} <i>${escapeHtml((s.pos || []).slice(0, 2).join(", "))}</i></div>`).join("")).join("")
-        : `<div class="ds-s">${escapeHtml((r && r.error) || "No entry")}</div>`) +
+        : `<div class="ds-s">${escapeHtml((r && r.error) || "No entry")}</div>`) + breakdownHtml(w) +
       `<div class="ds-btns"><button data-s="known">Known</button><button data-s="learning">Learning</button>` +
       `<button data-s="ignored">Ignore</button><button data-mine="1" ${cue.mt ? "disabled title='machine translated line'" : ""}>＋ Card</button></div>`;
     pop.addEventListener("click", async (e) => {
@@ -394,11 +419,11 @@
       if (!b) return;
       if (b.dataset.s) {
         await server("/word", { lemma: w.lemma, status: b.dataset.s });
-        annotateCache.clear(); infoCache.delete(w.lemma); lastKey = "";
+        annotateCache.clear(); infoCache.clear(); lastKey = "";
         pop.remove();
       } else if (b.dataset.mine) {
         const native = active(byId(state.nl), cue.start + state.offsets.tl + 1, state.offsets.nl).map((c) => c.text).join(" ");
-        await server("/mine", { lemma: w.lemma, reading: head ? head.reading : w.lemma_reading,
+        await server("/mine", { lemma: r && r.whole && head ? head.headword : w.lemma, reading: head ? head.reading : w.lemma_reading,
           meaning: head ? head.senses.slice(0, 2).map((s) => s.gloss.slice(0, 3).join("; ")).join(" / ") : "",
           sentence: cue.text.replace(/\n/g, " "), sentence_native: native, url: location.href, time: cue.start, mt: !!cue.mt });
         b.textContent = "Added ✓";

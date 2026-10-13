@@ -182,6 +182,7 @@ class Handler(BaseHTTPRequestHandler):
             words = []
             for w in nlp.words(line, d):
                 words.append({"text": w.text, "lemma": w.lemma, "reading": w.reading, "lemma_reading": w.lemma_reading,
+                              "pos": w.pos, "parts": len(w.tokens),
                               "content": w.is_content, "status": statuses.get(w.lemma, "new"),
                               "furigana": nlp.furigana(w.text, w.reading)})
             out.append(words)
@@ -206,6 +207,7 @@ class Handler(BaseHTTPRequestHandler):
             row = []
             for w in ws:
                 row.append({"text": w.text, "lemma": w.lemma, "reading": w.reading, "lemma_reading": w.lemma_reading,
+                            "pos": w.pos, "parts": len(w.tokens),
                             "content": w.is_content, "status": statuses.get(w.lemma, "new"),
                             "furigana": nlp.furigana(w.text, w.reading), "color": color_of.get(k),
                             "breakdown": grammar.breakdown(w, d) if w.is_content else []})
@@ -219,25 +221,36 @@ class Handler(BaseHTTPRequestHandler):
         from . import kanji as kanjimod
 
         d = dictmod.shared()
-        entries = d.lookup(p["lemma"], p.get("reading", ""), 2) if d else []
+        entries, whole = self._entries(d, p, 2)
         kdb = kanjimod.shared()
         chars = []
-        for ch in dict.fromkeys(c for c in p["lemma"] if nlp.KANJI.match(c)):
+        for ch in dict.fromkeys(c for c in p.get("text") or p["lemma"] if nlp.KANJI.match(c)):  # kanji as highlighted
             k = kdb.get(ch) if kdb else None
             chars.append({"literal": ch, "meanings": k.meanings[:5], "on": k.on[:4], "kun": k.kun[:4],
                           "strokes": k.strokes, "grade": k.grade, "jlpt": k.jlpt, "freq": k.freq,
                           "paths": k.paths} if k else {"literal": ch})
         return {"entries": [{"headword": e.headword, "reading": e.reading, "senses": e.senses[:4]} for e in entries],
-                "kanji": chars, "kanji_installed": kdb is not None, "dictionary_installed": d is not None,
+                "whole": whole, "kanji": chars, "kanji_installed": kdb is not None, "dictionary_installed": d is not None,
                 "status": self.study.status(p["lemma"])}
 
     def api_lookup(self, p):
         d = dictmod.shared()
         if d is None:
             return {"entries": [], "error": "dictionary not installed"}
-        return {"entries": [{"headword": e.headword, "reading": e.reading, "senses": e.senses[:5]}
-                            for e in d.lookup(p["lemma"], p.get("reading", ""), 3)],
-                "status": self.study.status(p["lemma"])}
+        entries, whole = self._entries(d, p, 3)
+        return {"entries": [{"headword": e.headword, "reading": e.reading, "senses": e.senses[:5]} for e in entries],
+                "whole": whole, "status": self.study.status(p["lemma"])}
+
+    @staticmethod
+    def _entries(d, p, limit):
+        """Entries for the highlighted text (`text`, `surface_reading`, `pos`, `parts`), falling back to the
+        bare lemma for older clients."""
+        if d is None:
+            return [], False
+        if p.get("text"):
+            return d.for_word(p["text"], p.get("surface_reading", ""), p["lemma"], p.get("reading", ""),
+                              p.get("pos", ""), limit, int(p.get("parts", 1)))
+        return d.lookup(p["lemma"], p.get("reading", ""), limit), False
 
     def api_word(self, p):
         self.study.set_status(p["lemma"], p["status"])

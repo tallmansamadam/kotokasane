@@ -98,7 +98,7 @@ def align(words: list[nlp.Word], english: str, dictionary, reserved: dict[str, s
             continue
         spans: list[tuple[int, int]] = []
         if dictionary is not None:
-            entries = dictionary.lookup(w.lemma, w.lemma_reading, 2)
+            entries, _ = dictionary.for_word(w.text, w.reading, w.lemma, w.lemma_reading, w.pos, 2, len(w.tokens))
             gloss_words = set()
             phrases = []
             main = set()

@@ -452,6 +452,55 @@ class StrokeView(QWidget):
                 p.drawText(pts[0] + QPointF(-6, -2), str(k + 1))
 
 
+def word_entries(w: nlp.Word, limit: int):
+    """(dictionary, entries, whole_phrase) explaining a highlighted word as written."""
+    d = dictmod.shared()
+    if d is None:
+        return None, [], False
+    entries, whole = d.for_word(w.text, w.reading, w.lemma, w.lemma_reading, w.pos, limit, len(w.tokens))
+    return d, entries, whole
+
+
+def word_head(w: nlp.Word, e0, whole: bool, px: int) -> list[QLabel]:
+    """The highlighted text exactly as on screen with its reading, then the dictionary form it comes from."""
+    reading = w.reading if w.reading and w.reading != nlp.kata_to_hira(w.text) else ""
+    pos = "set phrase" if whole else (", ".join(e0.senses[0]["pos"][:2]) if e0 and e0.senses and e0.senses[0]["pos"] else "")
+    head = QLabel(f"<span style='font-family:\"{Fonts.jp}\"; font-size:{px}px; font-weight:700'>{_esc(w.text)}</span>"
+                  + (f"&nbsp;&nbsp;<span style='color:{T.MUTED}; font-size:15px'>{reading}</span>" if reading else "")
+                  + (f"&nbsp;&nbsp;<span style='color:{T.FAINT}; font-size:11px'>{pos}</span>" if pos else ""))
+    head.setWordWrap(True)
+    out = [head]
+    if not whole and w.text != w.lemma:
+        base, alt = w.lemma, (e0.headword if e0 and e0.headword != w.lemma else "")
+        shown = f"{base}（{alt}）" if alt and nlp.kata_to_hira(e0.reading) == nlp.kata_to_hira(w.lemma_reading)             else (f"{base} → {alt}" if alt else base)
+        rd = e0.reading if e0 else w.lemma_reading
+        lab = QLabel(f"<span style='color:{T.FAINT}; font-size:12px'>dictionary form</span>&nbsp;&nbsp;"
+                     f"<span style='font-family:\"{Fonts.jp}\"; font-size:16px; font-weight:600'>{_esc(shown)}</span>"
+                     + (f"&nbsp;&nbsp;<span style='color:{T.MUTED}; font-size:13px'>{rd}</span>" if rd and rd != base else ""))
+        out.append(lab)
+    return out
+
+
+def breakdown_grid(w: nlp.Word, d) -> QGridLayout | None:
+    """The highlighted word split into its pieces (食べ + させ + られ + た), each explained; None if it's one piece."""
+    parts = grammar.breakdown(w, d)
+    if not (len(parts) > 1 or (parts and w.text != w.lemma)):
+        return None
+    grid = QGridLayout()
+    grid.setHorizontalSpacing(12)
+    grid.setVerticalSpacing(2)
+    for r, (piece, desc) in enumerate(parts):
+        a = QLabel(piece)
+        a.setFont(font(Fonts.jp, 15, QFont.Weight.Bold))
+        b = QLabel(desc)
+        b.setWordWrap(True)
+        b.setStyleSheet(f"color:{T.MUTED}; font-size:12px")
+        grid.addWidget(a, r, 0, Qt.AlignmentFlag.AlignTop)
+        grid.addWidget(b, r, 1)
+    grid.setColumnStretch(1, 1)
+    return grid
+
+
 class WordCard(QWidget):
     def __init__(self, player: "PlayerPage", w: nlp.Word, cue: Cue, word_rect: QRectF):
         super().__init__(None, Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint)
@@ -468,14 +517,10 @@ class WordCard(QWidget):
         lay = QVBoxLayout(frame)
         lay.setContentsMargins(16, 14, 16, 12)
         lay.setSpacing(6)
-        d = dictmod.shared()
-        entries = d.lookup(w.lemma, w.lemma_reading, 2) if d else []
+        d, entries, whole = word_entries(w, 2)
         e0 = entries[0] if entries else None
-        pos = ", ".join(e0.senses[0]["pos"][:2]) if e0 and e0.senses and e0.senses[0]["pos"] else ""
-        head = QLabel(f"<span style='font-family:\"{Fonts.jp}\"; font-size:26px; font-weight:700'>{w.lemma}</span>"
-                      f"&nbsp;&nbsp;<span style='color:{T.MUTED}; font-size:15px'>{e0.reading if e0 else w.lemma_reading}</span>"
-                      + (f"&nbsp;&nbsp;<span style='color:{T.FAINT}; font-size:11px'>{pos}</span>" if pos else ""))
-        lay.addWidget(head)
+        for widget in word_head(w, e0, whole, 28):
+            lay.addWidget(widget)
         if e0:
             for i, s in enumerate(e0.senses[:3], 1):
                 lab = QLabel(f"<span style='color:{T.FAINT}'>{i}.</span> " + "; ".join(s["gloss"][:4]))
@@ -483,23 +528,11 @@ class WordCard(QWidget):
                 lay.addWidget(lab)
         else:
             lay.addWidget(self._dim("(no dictionary entry)" if d else "Dictionary not installed (Settings)"))
-        parts = grammar.breakdown(w, d)
-        if len(parts) > 1 or (parts and w.text != w.lemma):
+        built = breakdown_grid(w, d)
+        if built is not None:
             lay.addWidget(self._section("How it's built"))
-            grid = QGridLayout()
-            grid.setHorizontalSpacing(12)
-            grid.setVerticalSpacing(2)
-            for r, (piece, desc) in enumerate(parts):
-                a = QLabel(piece)
-                a.setFont(font(Fonts.jp, 15, QFont.Weight.Bold))
-                b = QLabel(desc)
-                b.setWordWrap(True)
-                b.setStyleSheet(f"color:{T.MUTED}; font-size:12px")
-                grid.addWidget(a, r, 0, Qt.AlignmentFlag.AlignTop)
-                grid.addWidget(b, r, 1)
-            grid.setColumnStretch(1, 1)
-            lay.addLayout(grid)
-        chars = list(dict.fromkeys(ch for ch in w.lemma if nlp.KANJI.match(ch)))[:4]
+            lay.addLayout(built)
+        chars = list(dict.fromkeys(ch for ch in w.text if nlp.KANJI.match(ch)))[:4]  # the kanji you're looking at
         if chars:
             lay.addWidget(self._section("Kanji"))
             kdb = kanjimod.shared()
@@ -604,18 +637,27 @@ class LookupPopup(QWidget):
         outer.addWidget(frame)
         lay = QVBoxLayout(frame)
         lay.setContentsMargins(16, 14, 16, 14)
-        d = dictmod.shared()
-        entries = d.lookup(w.lemma, w.lemma_reading, 3) if d else []
+        d, entries, whole = word_entries(w, 3)
         reading = entries[0].reading if entries else w.lemma_reading
-        lay.addWidget(QLabel(f"<span style='font-family:\"{Fonts.jp}\"; font-size:24px; font-weight:700'>{w.lemma}</span>"
-                             f"&nbsp;&nbsp;<span style='color:{T.MUTED}'>{reading}</span>"))
+        for widget in word_head(w, entries[0] if entries else None, whole, 26):
+            lay.addWidget(widget)
         for e in entries:
+            if len(entries) > 1 and e is entries[1]:
+                other = QLabel("OTHER POSSIBLE WORDS")
+                other.setStyleSheet(f"color:{T.FAINT}; font-size:10px; font-weight:700; letter-spacing:1px; margin-top:8px")
+                lay.addWidget(other)
             if e is not entries[0]:
                 lay.addWidget(QLabel(f"<b>{e.headword}</b> <span style='color:{T.MUTED}'>{e.reading}</span>"))
             for i, s in enumerate(e.senses[:4], 1):
                 lab = QLabel(f"<span style='color:{T.FAINT}'>{i}.</span> " + "; ".join(s["gloss"][:4]))
                 lab.setWordWrap(True)
                 lay.addWidget(lab)
+        built = breakdown_grid(w, d)
+        if built is not None:
+            sec = QLabel("HOW IT'S BUILT")
+            sec.setStyleSheet(f"color:{T.ACCENT}; font-size:11px; font-weight:700; letter-spacing:1px; margin-top:6px")
+            lay.addWidget(sec)
+            lay.addLayout(built)
         status = player.statuses.get(w.lemma, NEW)
         row = QHBoxLayout()
         for label, st in (("Known", KNOWN), ("Learning", LEARNING), ("Ignore", IGNORED)):
@@ -628,12 +670,13 @@ class LookupPopup(QWidget):
         add.setEnabled(not (cue.mt and not player.settings["mine_from_mt"]))
         self.msg = QLabel("")
         self.msg.setStyleSheet(f"color:{T.TEAL}; font-size:12px")
-        add.clicked.connect(lambda: self.msg.setText(player.add_card(w.lemma, reading, meaning, cue)))
+        headword = entries[0].headword if whole and entries else w.lemma  # a set phrase is carded whole
+        add.clicked.connect(lambda: self.msg.setText(player.add_card(headword, reading, meaning, cue)))
         row.addWidget(add)
         lay.addLayout(row)
         jisho = QPushButton("Open in jisho.org")
         jisho.setProperty("class", "ghost")
-        jisho.clicked.connect(lambda: webbrowser.open(f"https://jisho.org/search/{w.lemma}"))
+        jisho.clicked.connect(lambda: webbrowser.open(f"https://jisho.org/search/{w.text}"))
         lay.addWidget(jisho, 0, Qt.AlignmentFlag.AlignRight)
         lay.addWidget(self.msg)
         if cue.mt:

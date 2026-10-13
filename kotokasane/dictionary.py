@@ -157,8 +157,8 @@ class Dictionary:
             self._local.con, self._local.path = con, self.path
         return con
 
-    def lookup(self, word: str, reading: str = "", limit: int = 5) -> list[Entry]:
-        """Entries for a dictionary form; a known reading (from the tokenizer) disambiguates."""
+    def lookup(self, word: str, reading: str = "", limit: int = 5, pos: str = "") -> list[Entry]:
+        """Entries for a dictionary form; a known reading and part of speech (from the tokenizer) disambiguate."""
         if not word:
             return []
         reading = kata_to_hira(reading)
@@ -166,7 +166,7 @@ class Dictionary:
             "SELECT e.id, e.kanji, e.readings, e.senses, e.rank, f.kanji FROM forms f JOIN entries e ON e.id=f.entry "
             "WHERE f.form=? ORDER BY e.rank LIMIT 30", (word,)).fetchall()
         if not rows and kata_to_hira(word) != word:
-            return self.lookup(kata_to_hira(word), reading, limit)
+            return self.lookup(kata_to_hira(word), reading, limit, pos)
         entries = []
         seen = set()
         for eid, k, r, s, rank, is_kanji in rows:
@@ -181,6 +181,10 @@ class Dictionary:
                 score -= 5  # kanji match is more specific than a kana homophone
             if not is_kanji and e.kanji and not any("uk" in sense["misc"] for sense in e.senses):
                 score += 30  # kana typed for a word normally written in kanji
+            if pos_fits(e, pos):
+                score -= 40  # なる the verb, not a noun read なる
+            if PREFER.get(word) in e.kanji:
+                score -= 100  # the everyday word behind a kana spelling (なる -> 成る, not 生る)
             entries.append((score, e))
         entries.sort(key=lambda x: x[0])
         return [e for _, e in entries[:limit]]
@@ -193,9 +197,49 @@ class Dictionary:
     def has(self, word: str) -> bool:
         return self.db.execute("SELECT 1 FROM forms WHERE form=? LIMIT 1", (word,)).fetchone() is not None
 
-    def best(self, word: str, reading: str = "") -> Entry | None:
-        got = self.lookup(word, reading, 1)
+    def best(self, word: str, reading: str = "", pos: str = "") -> Entry | None:
+        got = self.lookup(word, reading, 1, pos)
         return got[0] if got else None
+
+    def for_word(self, text: str, reading: str, lemma: str, lemma_reading: str, pos: str = "",
+                 limit: int = 3, parts: int = 2) -> tuple[list[Entry], bool]:
+        """Entries explaining a highlighted word as written. A set phrase with its own entry (いただきます,
+        なきゃ) is explained whole; otherwise its dictionary form, matched by part of speech.
+        `parts` is how many tokens the word spans. Returns (entries, whole_phrase)."""
+        if parts > 1 and text != lemma:
+            whole = [e for e in self.lookup(text, reading, limit)
+                     if text in e.kanji or (e.senses and "exp" in e.senses[0]["pos"])]
+            if whole:
+                return whole, True
+        entries = self.lookup(lemma, lemma_reading, limit, pos)
+        if not entries and pos == "動詞" and len(lemma) > 2 and lemma[-2] in _POTENTIAL and lemma[-1] == "る":
+            # potential forms the tokenizer treats as verbs of their own: 呼べる -> 呼ぶ, 付き合える -> 付き合う
+            godan = lemma[:-2] + _POTENTIAL[lemma[-2]]
+            r = lemma_reading[:-2] + _POTENTIAL[lemma_reading[-2]] if len(lemma_reading) > 2 and lemma_reading[-2] in _POTENTIAL else ""
+            entries = self.lookup(godan, r, limit, pos)
+        if pos in POS_HINT and len(lemma) <= 2 and not any(pos_fits(e, pos) for e in entries):
+            return [], False  # a stray kana the tokenizer called a verb (っ -> く) isn't 九 "nine"
+        return entries, False
+
+
+_POTENTIAL = dict(zip("えけげせてねべめれ", "うくぐすつぬぶむる"))
+
+# tokenizer part of speech -> JMdict pos codes it can be
+POS_HINT = {"動詞": ("v",), "形容詞": ("adj-i", "adj-ix"), "副詞": ("adv",), "名詞": ("n", "adj-na", "vs", "pn", "num", "ctr"),
+            "感動詞": ("int",), "連体詞": ("adj-pn",), "接続詞": ("conj",)}
+
+# kana spellings whose everyday meaning isn't the dictionary's most "frequent" homograph
+PREFER = {"なる": "成る", "いる": "居る", "ある": "有る", "いく": "行く", "くる": "来る", "いう": "言う", "みる": "見る",
+          "おく": "置く", "たつ": "立つ", "とる": "取る", "でる": "出る", "かける": "掛ける", "つく": "付く",
+          "いい": "良い", "よい": "良い", "ない": "無い", "こと": "事", "もの": "物", "とき": "時", "ところ": "所",
+          "やつ": "奴", "わけ": "訳", "はず": "筈", "ため": "為", "まま": "儘", "ほう": "方", "うち": "内",
+          "あげる": "上げる", "くれる": "呉れる", "もらう": "貰う", "しまう": "仕舞う", "いただく": "頂く",
+          "わかる": "分かる", "できる": "出来る", "すごい": "凄い", "やめる": "止める", "まずい": "不味い"}
+
+
+def pos_fits(e: Entry, pos: str) -> bool:
+    hint = POS_HINT.get(pos)
+    return bool(hint and e.senses and any(code.startswith(hint) for code in e.senses[0]["pos"]))
 
 
 _shared = None

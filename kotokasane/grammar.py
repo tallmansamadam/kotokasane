@@ -110,9 +110,14 @@ def breakdown(word: nlp.Word, dictionary=None) -> list[tuple[str, str]]:
         if k == 0 or t.pos == "名詞":
             desc = f"{t.base} ({_pos_name(t)})"
             if dictionary is not None and len(word.tokens) > 1:
-                e = dictionary.best(t.base, t.reading)
+                e = dictionary.best(t.base, t.reading, t.pos)
                 if e is not None:
                     desc += ": " + e.short(1).split(";")[0]
+                elif t.pos == "動詞":  # potential verb (付き合える): explain through the verb it comes from
+                    es, _ = dictionary.for_word(t.base, t.reading, t.base, "", t.pos, 1, 1)
+                    if es:
+                        meaning = es[0].short(1).split(";")[0]
+                        desc += f": potential of {es[0].headword}, can {meaning[3:] if meaning.startswith('to ') else meaning}"
             if t.surface != t.base and t.form:
                 desc += f", {FORM_NOTES.get(t.form, t.form)}"
             out.append((t.surface, desc))
