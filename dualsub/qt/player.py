@@ -851,6 +851,10 @@ class PlayerPage(QWidget):
         self.tick = QTimer(self)
         self.tick.timeout.connect(self._tick)
         self.tick.start(25)
+        self.watchdog = QTimer(self)
+        self.watchdog.timeout.connect(self._video_watchdog)
+        self.watchdog.start(1000)
+        _start_stall_monitor()
 
     # ------------------------------------------------------------------------ options
 
@@ -1069,6 +1073,7 @@ class PlayerPage(QWidget):
 
     def text_size(self, step: int):
         """Step the subtitle size up/down (0 resets to 100 %)."""
+        self.note(f"text size {step:+d}")
         sizes = SubtitleView.SIZES
         cur = min(range(len(sizes)), key=lambda i: abs(sizes[i] - self.subs.size))
         new = 1.0 if step == 0 else sizes[max(0, min(len(sizes) - 1, cur + step))]
@@ -1089,6 +1094,12 @@ class PlayerPage(QWidget):
             args = ["--no-sub-autodetect-file", "--no-video-title-show", "--quiet", "--no-spu", "--no-osd"]
             if os.environ.get("DUALSUB_NO_AUDIO"):
                 args.append("--aout=adummy")
+            if not self.settings.get("hw_decoding", False):  # D3D11VA can starve its frame pool and freeze the picture
+                args.append("--avcodec-hw=none")
+            log = logs_dir() / "vlc.log"
+            if log.exists() and log.stat().st_size > 5_000_000:
+                log.unlink()
+            args += ["--file-logging", f"--logfile={log}", "--log-verbose=1"]
             self.vlc = vlc.Instance(*args)
             self.mp = self.vlc.media_player_new()
             self.mp.video_set_mouse_input(False)
@@ -1119,6 +1130,8 @@ class PlayerPage(QWidget):
         if self.mp is not None:
             m = self.vlc.media_new(video)
             m.add_option(":sub-track=-1")
+            if not self.settings.get("hw_decoding", False):
+                m.add_option(":avcodec-hw=none")  # per-input too: the instance flag alone isn't always honoured
             self.mp.set_media(m)
             self.mp.set_hwnd(int(self.video_frame.winId()))
             self.mp.play()
@@ -1189,6 +1202,7 @@ class PlayerPage(QWidget):
     def seek_to(self, ms):
         if self.mp is None:
             return
+        self.note(f"seek {fmt_ms(ms)}")
         ms = max(0, int(ms))
         locked = self._first_locked_scene()
         if locked is not None and ms >= self.scene_list[locked].start:
@@ -1277,6 +1291,43 @@ class PlayerPage(QWidget):
             self.seek_to(ms + self.offsets["tl"] - 150)
 
     # ------------------------------------------------------------------------- the loop
+
+    def note(self, what: str):
+        """Recent user actions, written to the stall log if the video ever freezes."""
+        import time as _t
+
+        self._recent_actions = (getattr(self, "_recent_actions", []) + [f"{_t.strftime('%H:%M:%S')} {what}"])[-12:]
+
+    def _video_watchdog(self):
+        """Every second while playing: if VLC stopped showing new frames for 2 s although the clock
+        runs (audio keeps going), log it and nudge VLC with a seek to the current time."""
+        import time as _t
+
+        import vlc
+
+        if self.mp is None or not self.mp.is_playing():
+            self._wd = None
+            return
+        m = self.mp.get_media()
+        if m is None:
+            return
+        st = vlc.MediaStats()
+        m.get_stats(st)
+        now_ms = self.mp.get_time()
+        prev = getattr(self, "_wd", None)
+        self._wd = (st.displayed_pictures, now_ms, prev[2] if prev and prev[0] == st.displayed_pictures else _t.time())
+        if prev is None or st.displayed_pictures != prev[0]:
+            return
+        frozen_for = _t.time() - self._wd[2]
+        if frozen_for >= 2 and now_ms > prev[1]:
+            self._wd = (st.displayed_pictures, now_ms, _t.time())
+            with open(logs_dir() / "stalls.log", "a", encoding="utf-8") as f:
+                f.write(f"{_t.strftime('%Y-%m-%d %H:%M:%S')} video froze at {fmt_ms(now_ms)} in {Path(self.video).name} "
+                        f"(displayed={st.displayed_pictures} lost={st.lost_pictures} decoded={st.decoded_video}); "
+                        f"recent: {' | '.join(getattr(self, '_recent_actions', []))}\n")
+            self.mp.set_time(now_ms)  # re-sync the video output
+            self.clock.jump(now_ms)
+            self.app.status("The video froze; resynced it (details in the logs folder)")
 
     def _tick(self):
         if self.mp is None or not self.video:
@@ -1376,10 +1427,12 @@ class PlayerPage(QWidget):
             self.card.close_card()
         if self.mp and self.mp.is_playing():
             self.mp.set_pause(1)
+        self.note(f"popup {w.lemma}")
         self.popup = LookupPopup(self, w, cue, gpos)
         self.popup.show()
 
     def _hover_pause(self):
+        self.note("hover pause")
         if not self.opt("pause_on_hover") or self.mp is None or self.paused_by_hover or not self.mp.is_playing():
             return
         self.mp.set_pause(1)
@@ -1394,7 +1447,7 @@ class PlayerPage(QWidget):
             return
         over_word = self.subs.hover_word is not None
         over_card = self.card is not None and self.card.over()
-        popup_open = self.popup is not None and self.popup.isVisible()
+        popup_open = _alive(self.popup) and self.popup.isVisible()
         if over_word or over_card or popup_open or self.gate_open:
             self._away_checks = 0
         else:
@@ -1404,6 +1457,7 @@ class PlayerPage(QWidget):
             return
         self._away_checks = 0
         self.paused_by_hover = False
+        self.note("hover resume")
         if self.mp is not None and not self.mp.is_playing():
             self.mp.play()
 
@@ -1606,6 +1660,62 @@ class PlayerPage(QWidget):
             self._render(force=True)
             if self.mp:
                 self.mp.play()
+
+
+def logs_dir() -> Path:
+    from ..config import data_dir
+
+    p = data_dir() / "logs"
+    p.mkdir(exist_ok=True)
+    return p
+
+
+def _alive(obj) -> bool:
+    if obj is None:
+        return False
+    try:
+        import shiboken6
+
+        return shiboken6.isValid(obj)
+    except ImportError:
+        return True
+
+
+_monitor_started = False
+
+
+def _start_stall_monitor():
+    """If the interface thread stops responding for >2 s, write its Python stack to logs/stalls.log."""
+    global _monitor_started
+    if _monitor_started:
+        return
+    _monitor_started = True
+    import sys
+    import time
+    import traceback
+
+    main_id = threading.main_thread().ident
+    beat = {"t": time.monotonic()}
+    timer = QTimer()
+    timer.timeout.connect(lambda: beat.__setitem__("t", time.monotonic()))
+    timer.start(200)
+    _start_stall_monitor.timer = timer  # keep alive
+
+    def watch():
+        reported = False
+        while True:
+            time.sleep(0.5)
+            late = time.monotonic() - beat["t"]
+            if late > 2 and not reported:
+                frame = sys._current_frames().get(main_id)
+                stack = "".join(traceback.format_stack(frame)) if frame else "?"
+                with open(logs_dir() / "stalls.log", "a", encoding="utf-8") as f:
+                    f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} interface stalled {late:.1f}s; main thread:\n{stack}\n")
+                reported = True
+            elif late < 1:
+                reported = False
+
+    threading.Thread(target=watch, daemon=True).start()
 
 
 def _esc(s: str) -> str:

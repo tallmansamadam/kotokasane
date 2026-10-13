@@ -698,7 +698,8 @@ class SettingsPage(QWidget):
     BOOLS = [("Furigana in .ass / exports / VLC", "ass_furigana"), ("Fill lines one language is missing", "fill_gaps"),
              ("Allow cards from machine-translated lines", "mine_from_mt"), ("Include signs", "include_signs"),
              ("Include songs", "include_songs"), ("Strip speaker labels / sound notes", "strip_sdh"),
-             ("Also write .ja.srt / .en.srt next to the video", "write_singles")]
+             ("Also write .ja.srt / .en.srt next to the video", "write_singles"),
+             ("GPU video decoding (can freeze the picture on some files; restart the app after changing)", "hw_decoding")]
 
     def __init__(self, win: MainWindow):
         super().__init__()
@@ -738,7 +739,7 @@ class SettingsPage(QWidget):
         ol = QVBoxLayout(opts)
         for label, key in self.BOOLS:
             c = QCheckBox(label)
-            c.setChecked(bool(s.get(key, True)))
+            c.setChecked(bool(s.get(key, key != "hw_decoding")))
             ol.addWidget(c)
             self.fields[key] = (c, "bool")
         grid.addWidget(opts, len(self.GROUPS) // 2, len(self.GROUPS) % 2)
