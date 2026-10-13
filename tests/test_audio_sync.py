@@ -114,3 +114,39 @@ def test_vad_stretch_and_split(tts):
     errs = _errors(out, truth)
     print(res.describe(), "median", errs[len(errs) // 2], "p90", errs[int(len(errs) * 0.9)])
     assert errs[len(errs) // 2] <= 30 and errs[int(len(errs) * 0.9)] <= 60
+
+
+def _upsample16k(audio):
+    mono = audio.mean(axis=1) if audio.ndim == 2 else audio
+    n = len(mono) * 2
+    return np.interp(np.arange(n) / 2, np.arange(len(mono)), mono).astype(np.float32)
+
+
+def test_neural_vad_onset_bias(tts):
+    sig_fn = timing.neural_speech_signal
+    if sig_fn(np.zeros(16000, np.float32)) is None:
+        pytest.skip("faster-whisper not installed")
+    diffs = []
+    for seed in (1, 2, 3):
+        audio, truth = _scene(tts, seed=seed)
+        sig = sig_fn(_upsample16k(audio))
+        on = timing.speech_onsets(sig, lag_ms=timing.NEURAL_ONSET_LAG_MS)
+        diffs += [on[np.argmin(abs(on - c.start))] - c.start for c in truth]
+    med = float(np.median(diffs))
+    print("silero onset - true start: median", med, "p10", np.percentile(diffs, 10), "p90", np.percentile(diffs, 90))
+    assert abs(med) <= 30
+
+
+def test_neural_vad_alignment(tts):
+    if timing.neural_speech_signal(np.zeros(16000, np.float32)) is None:
+        pytest.skip("faster-whisper not installed")
+    audio, truth = _scene(tts, seed=4, minutes=8)
+    sig = timing.neural_speech_signal(_upsample16k(audio))
+    sub = []
+    for c in truth:  # opening cut 20 s shorter after minute 4, plus a constant offset
+        cut = 20_000 if c.start > 240_000 else 0
+        sub.append(Cue(c.start - cut - 3000, c.end - cut - 3000, c.text))
+    out, res = timing.align(sub, sig, onsets=timing.speech_onsets(sig, lag_ms=timing.NEURAL_ONSET_LAG_MS), lead_ms=LEAD)
+    errs = _errors(out, truth)
+    print(res.describe(), "median", errs[len(errs) // 2], "p90", errs[int(len(errs) * 0.9)])
+    assert errs[len(errs) // 2] <= 40 and errs[int(len(errs) * 0.9)] <= 80

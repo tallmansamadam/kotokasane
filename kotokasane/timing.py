@@ -94,8 +94,11 @@ def _transform(cues: list[Cue], offset: int, scale: float) -> list[Cue]:
     return [replace(c, start=round(c.start * scale) + offset, end=round(c.end * scale) + offset) for c in cues]
 
 
-def speech_onsets(signal: np.ndarray, threshold: float = 0.5, min_gap_ms: int = 200) -> np.ndarray:
-    """Times (ms) where speech starts after at least `min_gap_ms` of non-speech."""
+def speech_onsets(signal: np.ndarray, threshold: float = 0.5, min_gap_ms: int = 200,
+                  lag_ms: int | None = None) -> np.ndarray:
+    """Times (ms) where speech starts after at least `min_gap_ms` of non-speech. `lag_ms`: how late the
+    detector's signal crosses the threshold after speech really starts (calibrated per detector)."""
+    lag = ONSET_LAG_MS if lag_ms is None else lag_ms
     on = signal >= threshold
     gap = min_gap_ms // RES
     out = []
@@ -105,7 +108,7 @@ def speech_onsets(signal: np.ndarray, threshold: float = 0.5, min_gap_ms: int = 
             if quiet >= gap:
                 # The smoothed signal crosses the threshold ~35 ms after speech really starts
                 # (measured on speech mixed over music, see tests/test_audio_sync.py).
-                out.append(max(0, i * RES - ONSET_LAG_MS))
+                out.append(max(0, i * RES - lag))
             quiet = 0
         else:
             quiet += 1
@@ -346,3 +349,29 @@ def _running_percentile(x: np.ndarray, width: int, q: float) -> np.ndarray:
     centers = np.arange(0, len(x), step)
     vals = np.array([np.percentile(x[max(0, c - width // 2): c + width // 2 + 1], q) for c in centers])
     return np.interp(np.arange(len(x)), centers, vals)
+
+
+# ------------------------------------------------------------------------- neural VAD
+
+NEURAL_ONSET_LAG_MS = 55  # measured on speech over music: tests/test_audio_sync.py
+
+
+def neural_speech_signal(audio_16k: np.ndarray) -> np.ndarray | None:
+    """Speech probability per RES ms from Silero VAD (bundled with faster-whisper).
+
+    A trained voice detector: rain, music and sound effects barely register, which the energy-based
+    detector above can't promise (an episode opening in heavy rain fooled it into a 12.7 s error).
+    Returns None when faster-whisper / onnxruntime aren't installed."""
+    try:
+        from faster_whisper.vad import get_vad_model
+    except ImportError:
+        return None
+    try:
+        model = get_vad_model()
+    except Exception:
+        return None
+    a = np.asarray(audio_16k, dtype=np.float32).reshape(-1)
+    pad = (-len(a)) % 512
+    probs = np.asarray(model(np.concatenate([a, np.zeros(pad, np.float32)]))).reshape(-1)  # one per 32 ms
+    centers = np.arange(len(probs)) * 32 + 16
+    return np.interp(np.arange(0, len(probs) * 32, RES), centers, probs).astype(np.float32)

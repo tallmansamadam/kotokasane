@@ -76,11 +76,21 @@ def cmd_sync(args):
         onsets, lead = np.array(sorted(c.start for c in d)), 0
     else:
         streams, _ = media.probe(ref_path)
-        audio = media.load_audio(ref_path, media.pick_audio(streams, args.audio_lang))
-        if audio is None:
-            sys.exit("could not read audio from " + str(ref_path))
-        ref = timing.speech_signal(*audio)
-        onsets, lead = timing.speech_onsets(ref), 100
+        stream = media.pick_audio(streams, args.audio_lang)
+        ref = None
+        try:
+            from .asr import _decode_16k
+
+            ref = timing.neural_speech_signal(_decode_16k(ref_path, stream))
+            lag = timing.NEURAL_ONSET_LAG_MS
+        except Exception:
+            ref = None
+        if ref is None:
+            audio = media.load_audio(ref_path, stream)
+            if audio is None:
+                sys.exit("could not read audio from " + str(ref_path))
+            ref, lag = timing.speech_signal(*audio), timing.ONSET_LAG_MS
+        onsets, lead = timing.speech_onsets(ref, lag_ms=lag), 100
     cues, res = timing.align(track.cues, ref, onsets=onsets, lead_ms=lead, piecewise=not args.no_split)
     print(res.describe())
     out = Path(args.output or Path(args.subtitle).with_suffix(".synced" + Path(args.subtitle).suffix))

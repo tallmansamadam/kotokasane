@@ -116,28 +116,47 @@ class Builder:
     # --------------------------------------------------------------------------- reference
 
     def speech(self) -> np.ndarray | None:
+        """Speech probability per 10 ms of the target-language audio track: Silero (neural, robust to
+        rain/music/effects) when faster-whisper is installed, else the energy-based detector."""
         if self._speech_done:
             return self._speech
         self._speech_done = True
         video = self.result.video
         if not video or not media.ffmpeg_path():
             return None
-        f = cache_dir() / "speech" / f"{video_key(video)}.npy"
-        if f.exists():
-            self._speech = np.load(f)
-            return self._speech
+        key = video_key(video)
+        for kind in ("neural", "energy"):
+            f = cache_dir() / "speech" / f"{key}.{kind}.npy"
+            if f.exists():
+                self._speech, self._speech_kind = np.load(f), kind
+                return self._speech
         streams, _ = media.probe(video)
         audio = media.pick_audio(streams, self.settings["target_lang"])
         self.log(f"Analysing speech in audio track {audio.type_index if audio else 0}"
                  f"{' (' + audio.lang + ')' if audio and audio.lang else ''}...")
-        loaded = media.load_audio(video, audio)
-        if loaded is None:
-            self.log("  could not decode audio")
-            return None
-        self._speech = timing.speech_signal(*loaded)
+        sig, kind = None, "energy"
+        try:
+            from .asr import _decode_16k
+
+            sig = timing.neural_speech_signal(_decode_16k(video, audio))
+            kind = "neural"
+        except Exception:
+            sig = None
+        if sig is None:
+            loaded = media.load_audio(video, audio)
+            if loaded is None:
+                self.log("  could not decode audio")
+                return None
+            sig, kind = timing.speech_signal(*loaded), "energy"
+        self._speech, self._speech_kind = sig, kind
+        f = cache_dir() / "speech" / f"{key}.{kind}.npy"
         f.parent.mkdir(exist_ok=True)
-        np.save(f, self._speech)
-        return self._speech
+        np.save(f, sig)
+        return sig
+
+    def speech_onsets(self, sp: np.ndarray) -> np.ndarray:
+        lag = timing.NEURAL_ONSET_LAG_MS if getattr(self, "_speech_kind", "energy") == "neural" else timing.ONSET_LAG_MS
+        return timing.speech_onsets(sp, lag_ms=lag)
 
     def reference_for(self, track: Track, trusted: list[Track]) -> tuple[np.ndarray | None, str, np.ndarray | None, int]:
         """(signal, description, onset times, lead ms) to align `track` against.
@@ -149,7 +168,7 @@ class Builder:
         if mode == "none":
             return None, "", None, 0
         sp = self.speech() if mode in ("auto", "audio") else None
-        audio_onsets = timing.speech_onsets(sp) if sp is not None and len(sp) else None
+        audio_onsets = self.speech_onsets(sp) if sp is not None and len(sp) else None
         if mode in ("auto", "reference"):
             for t in trusted:
                 if t is not track and t.dialogue():
@@ -172,7 +191,7 @@ class Builder:
         sp = self.speech()
         if sp is None or not len(sp):
             return track
-        delta = timing.refine_starts(track.dialogue(), timing.speech_onsets(sp), 100)
+        delta = timing.refine_starts(track.dialogue(), self.speech_onsets(sp), 100)
         if delta is None or abs(delta) < 60 or abs(delta) > 1000:
             return track
         self.log(f"[{track.lang}] {track.source} is consistently {abs(delta)} ms "
