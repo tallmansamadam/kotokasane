@@ -836,10 +836,14 @@ def main(video: str | None = None, start_ms: int = 0, tab: str = ""):
         try:
             import ctypes
 
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("kotokasane.app")
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Kotokasane.App")  # own taskbar icon
         except Exception:
             pass
     app = QApplication.instance() or QApplication(sys.argv)
+    app.setApplicationName("Kotokasane")
+    icon = Path(__file__).resolve().parent.parent / "assets" / "icon.ico"
+    if icon.exists():
+        app.setWindowIcon(QIcon(str(icon)))
     T.apply(app)
     win = MainWindow(video, start_ms)
     win.show()

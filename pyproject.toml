@@ -34,7 +34,7 @@ kotokasane-gui = "kotokasane.gui:main"
 packages = ["kotokasane", "kotokasane.qt"]
 
 [tool.setuptools.package-data]
-kotokasane = ["vlc_ext/*.lua"]
+kotokasane = ["vlc_ext/*.lua", "assets/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

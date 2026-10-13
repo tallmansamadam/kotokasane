@@ -40,6 +40,12 @@ class App(_Base):
         self.minsize(1000, 640)
         self.settings = Settings()
         self.study = Study()
+        icon = Path(__file__).resolve().parent / "assets" / "icon.ico"
+        if icon.exists():
+            try:
+                self.iconbitmap(default=str(icon))
+            except tk.TclError:
+                pass
         self._q: queue.Queue = queue.Queue()
         self._fullscreen = False
 
