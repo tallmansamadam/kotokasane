@@ -131,14 +131,18 @@ class PlayerTab(ttk.Frame):
                                     bg="black", fg=DIM, font=("Segoe UI", 13))
         self.placeholder.place(relx=0.5, rely=0.5, anchor="center")
 
-        self.jp_font = _font(["Yu Gothic UI", "Meiryo", "Noto Sans JP"], 24, "bold")
-        self.ruby_font = _font(["Yu Gothic UI", "Meiryo", "Noto Sans JP"], 11)
-        self.en_font = _font(["Segoe UI", "Arial"], 15)
-        self.canvas = tk.Canvas(left, bg=BG, height=150, highlightthickness=0)
+        jp_fams, en_fams = ["Yu Gothic UI", "Meiryo", "Noto Sans JP"], ["Segoe UI", "Arial"]
+        self.jp_font = _font(jp_fams, 24, "bold")
+        self.ruby_font = _font(jp_fams, 11)
+        self.en_font = _font(en_fams, 15)
+        # a smaller set for the rare line that needs more rows than the fixed area holds
+        self.jp_font_s, self.ruby_font_s, self.en_font_s = _font(jp_fams, 19, "bold"), _font(jp_fams, 9), _font(en_fams, 13)
+        self.canvas = tk.Canvas(left, bg=BG, height=self._sub_area_height(), highlightthickness=0)
         self.canvas.grid(row=1, column=0, sticky="ew")
         self.canvas.bind("<Configure>", lambda e: self._render(force=True))
         self.canvas.bind("<Enter>", lambda e: self._hover_pause())
-        self.legend = tk.Frame(left, bg=BG)
+        self.legend = tk.Frame(left, bg=BG, height=26)  # fixed height, so the video never shifts
+        self.legend.pack_propagate(False)
         self.legend.grid(row=2, column=0, sticky="ew")
 
         bar = tk.Frame(left, bg=PANEL)
@@ -149,7 +153,9 @@ class PlayerTab(ttk.Frame):
         self.seek.bind("<ButtonRelease-1>", self._on_seek_release)
         self._dragging = False
         row = tk.Frame(bar, bg=PANEL)
-        row.pack(fill="x", padx=6, pady=4)
+        row.pack(fill="x", padx=6, pady=(4, 0))
+        row2 = tk.Frame(bar, bg=PANEL)  # toggles get their own row so transport and volume never get squeezed
+        row2.pack(fill="x", padx=6, pady=(0, 4))
 
         def btn(text, cmd, tip=""):
             b = tk.Button(row, text=text, command=cmd, bg=PANEL, fg=FG, activebackground="#2a2f3a",
@@ -184,11 +190,11 @@ class PlayerTab(ttk.Frame):
                                ("Gate", self.var_gate, "Scene Gate: drill new words before each scene (G)"),
                                ("Auto-pause", self.var_autopause, "Pause at the end of every line (Q)"),
                                ("Furigana", self.var_furi, "Readings over kanji (F)")):
-            c = tk.Checkbutton(row, text=text, variable=var, command=self._options_changed, bg=PANEL, fg=FG,
+            c = tk.Checkbutton(row2, text=text, variable=var, command=self._options_changed, bg=PANEL, fg=FG,
                                selectcolor="#2a2f3a", activebackground=PANEL, activeforeground=FG)
             c.pack(side="right", padx=2)
             _Tip(c, tip)
-        om = ttk.OptionMenu(row, self.var_native, self.var_native.get(), "show", "hover", "hide",
+        om = ttk.OptionMenu(row2, self.var_native, self.var_native.get(), "show", "hover", "hide",
                             command=lambda v: self._options_changed())
         om.pack(side="right", padx=2)
         _Tip(om, "English line: always shown, revealed on hover (E), or hidden")
@@ -576,6 +582,18 @@ class PlayerTab(ttk.Frame):
             return {}
         return {v.lemma: v.color for v in self.scene_vocab.get(scene, [])}
 
+    # The subtitle area has a fixed size (two Japanese rows with furigana + two English rows) so the
+    # video above it never resizes. Japanese sits on a fixed baseline just above the English, which
+    # always starts at the same height; a line needing more rows is drawn smaller instead.
+    PAD, GAP, JP_ROWS, EN_ROWS = 8, 6, 2, 2
+
+    def _row_h(self, jp, ruby) -> int:
+        return ruby.metrics("linespace") + jp.metrics("linespace") + 2
+
+    def _sub_area_height(self) -> int:
+        en_h = self.en_font.metrics("linespace") + 2
+        return self.PAD * 2 + self.JP_ROWS * self._row_h(self.jp_font, self.ruby_font) + self.GAP + self.EN_ROWS * en_h
+
     def _draw(self, tl: list[Cue], nl: list[Cue], scene: int | None):
         cv = self.canvas
         cv.delete("all")
@@ -594,52 +612,58 @@ class PlayerTab(ttk.Frame):
         for w in all_words:
             if w.lemma in gate_colors:
                 word_colors[id(w)] = gate_colors[w.lemma]
-        y = 10
-        ruby_h = self.ruby_font.metrics("linespace") if self.var_furi.get() else 0
-        line_h = self.jp_font.metrics("linespace")
-        for cue in tl:
+
+        jp_top = self.PAD
+        jp_bottom = jp_top + self.JP_ROWS * self._row_h(self.jp_font, self.ruby_font)
+        en_top = jp_bottom + self.GAP
+
+        # Japanese: pick the font size that fits, then stack rows upward from the baseline
+        for jp, ruby in ((self.jp_font, self.ruby_font), (self.jp_font_s, self.ruby_font_s)):
+            rows = [(cue, row) for cue in tl for text_line in cue.text.split("\n")
+                    for row in self._layout_line(text_line, width - 40, jp, ruby)]
+            row_h = self._row_h(jp, ruby)
+            if len(rows) * row_h <= jp_bottom - jp_top:
+                break
+        ruby_h, line_h = ruby.metrics("linespace"), jp.metrics("linespace")
+        y = max(jp_top - row_h, jp_bottom - len(rows) * row_h)  # overflow (very rare) goes off the top
+        for cue, row in rows:
             badge = "MT" if cue.mt else ("ASR" if cue.style == "ASR" else "")
-            for text_line in cue.text.split("\n"):
-                items = self._layout_line(text_line, width - 40)
-                for row in items:
-                    total = sum(w for _, w in row)
-                    x = (width - total) / 2
-                    if badge:
-                        cv.create_text(x - 8, y + ruby_h + line_h / 2, text=badge, anchor="e",
-                                       fill=MT_FG if badge == "MT" else ASR_FG, font=("Segoe UI", 8, "bold"))
-                    for word, w in row:
-                        self._draw_word(word, x, y, ruby_h, line_h, word_colors.get(id(word)),
-                                        word.lemma in gate_colors, cue)
-                        x += w
-                    y += ruby_h + line_h + 2
+            total = sum(w for _, w in row)
+            x = (width - total) / 2
+            if badge:
+                cv.create_text(x - 8, y + ruby_h + line_h / 2, text=badge, anchor="e",
+                               fill=MT_FG if badge == "MT" else ASR_FG, font=("Segoe UI", 8, "bold"))
+            for word, w in row:
+                self._draw_word(word, x, y, ruby_h, line_h, word_colors.get(id(word)), word.lemma in gate_colors,
+                                cue, jp, ruby)
+                x += w
+            y += row_h
+
         mode = self.var_native.get()
         if nl and mode != "hide":
             show = mode == "show" or self.reveal_native
             fg = MT_FG if any(c.mt for c in nl) else "#d6d6d6"
             if show:
-                y = self._draw_native(native_text, en_spans, y + 4, width, fg)
+                font = self.en_font
+                if len(self._native_rows(native_text, width, font)) > self.EN_ROWS:
+                    font = self.en_font_s
+                self._draw_native(native_text, en_spans, en_top, width, fg, font)
             else:
                 w = min(width - 80, self.en_font.measure(native_text) + 20)
-                cv.create_rectangle(width / 2 - w / 2, y + 2, width / 2 + w / 2, y + 26, fill="#2a2f3a",
+                cv.create_rectangle(width / 2 - w / 2, en_top, width / 2 + w / 2, en_top + 24, fill="#2a2f3a",
                                     outline="", tags=("native",))
-                cv.create_text(width / 2, y + 14, text="English: hover or press E", fill=DIM,
+                cv.create_text(width / 2, en_top + 12, text="English: hover or press E", fill=DIM,
                                font=("Segoe UI", 9), tags=("native",))
-                y += 30
             cv.tag_bind("native", "<Enter>", lambda e: self._hover_native(True))
             cv.tag_bind("native", "<Leave>", lambda e: self._hover_native(False))
-        need = y + 30
-        if abs(int(cv.cget("height")) - need) > 4 and need > 120:
-            cv.configure(height=min(need, 340))
         self._draw_legend(scene)
         self._update_grammar(tl, native_text)
 
-    def _draw_native(self, text: str, spans, y: float, width: int, fg: str) -> float:
-        """English line word by word so matched words can carry their pair colour."""
-        cv = self.canvas
-        space = self.en_font.measure(" ")
+    def _native_rows(self, text: str, width: int, font):
+        space = font.measure(" ")
         rows, row, row_w = [], [], 0
         for m in re.finditer(r"\S+", text):
-            ww = self.en_font.measure(m.group(0))
+            ww = font.measure(m.group(0))
             if row and row_w + space + ww > width - 60:
                 rows.append((row, row_w))
                 row, row_w = [], 0
@@ -647,13 +671,18 @@ class PlayerTab(ttk.Frame):
             row.append((m, ww))
         if row:
             rows.append((row, row_w))
-        lh = self.en_font.metrics("linespace")
-        for row, row_w in rows:
+        return rows
+
+    def _draw_native(self, text: str, spans, y: float, width: int, fg: str, font) -> float:
+        """English line word by word so matched words can carry their pair colour."""
+        cv = self.canvas
+        space = font.measure(" ")
+        lh = font.metrics("linespace")
+        for row, row_w in self._native_rows(text, width, font):
             x = (width - row_w) / 2
             for m, ww in row:
                 color = next((c for a, b, c in spans if a < m.end() and m.start() < b), None)
-                cv.create_text(x, y, text=m.group(0), anchor="nw", fill=color or fg, font=self.en_font,
-                               tags=("native",))
+                cv.create_text(x, y, text=m.group(0), anchor="nw", fill=color or fg, font=font, tags=("native",))
                 if color:
                     cv.create_line(x, y + lh, x + ww, y + lh, fill=color, width=1, tags=("native",))
                 x += ww + space
@@ -669,11 +698,12 @@ class PlayerTab(ttk.Frame):
     def _analyze(self, text: str):
         return nlp.words(text, dictmod.shared())
 
-    def _layout_line(self, text: str, max_w: int):
+    def _layout_line(self, text: str, max_w: int, jp=None, ruby=None):
         """Words of one line, wrapped into rows: [[(word, width), ...], ...]."""
+        jp, ruby = jp or self.jp_font, ruby or self.ruby_font
         rows, row, row_w = [], [], 0
         for w in self._analyze(text):
-            ww = self._word_width(w)
+            ww = self._word_width(w, jp, ruby)
             if row and row_w + ww > max_w:
                 rows.append(row)
                 row, row_w = [], 0
@@ -683,27 +713,28 @@ class PlayerTab(ttk.Frame):
             rows.append(row)
         return rows
 
-    def _word_width(self, w: nlp.Word) -> int:
+    def _word_width(self, w: nlp.Word, jp=None, ruby_font=None) -> int:
+        jp, ruby_font = jp or self.jp_font, ruby_font or self.ruby_font
         if not self.var_furi.get():
-            return self.jp_font.measure(w.text)
+            return jp.measure(w.text)
         total = 0
         for piece, ruby in nlp.furigana(w.text, w.reading):
-            total += max(self.jp_font.measure(piece), self.ruby_font.measure(ruby) if ruby else 0)
+            total += max(jp.measure(piece), ruby_font.measure(ruby) if ruby else 0)
         return total
 
-    def _draw_word(self, w: nlp.Word, x, y, ruby_h, line_h, color, strong, cue):
+    def _draw_word(self, w: nlp.Word, x, y, ruby_h, line_h, color, strong, cue, font=None, ruby_font=None):
         """`color`: pair/drill colour for this word; `strong`: it's a Scene Gate word (thick underline)."""
         cv = self.canvas
         tag = f"w{id(w)}_{x:.0f}_{y}"
         status = self.statuses.get(w.lemma, NEW)
         fg = color or FG
-        font = self.jp_font
+        font, ruby_font = font or self.jp_font, ruby_font or self.ruby_font
         x0 = x
         for piece, ruby in (nlp.furigana(w.text, w.reading) if self.var_furi.get() else [(w.text, None)]):
-            pw = max(font.measure(piece), self.ruby_font.measure(ruby) if ruby else 0)
+            pw = max(font.measure(piece), ruby_font.measure(ruby) if ruby else 0)
             if ruby:
                 cv.create_text(x + pw / 2, y + ruby_h / 2, text=ruby, fill=color or "#c9c9c9",
-                               font=self.ruby_font, tags=(tag,))
+                               font=ruby_font, tags=(tag,))
             cv.create_text(x + pw / 2, y + ruby_h + line_h / 2, text=piece, fill=fg, font=font, tags=(tag,))
             x += pw
         if w.is_content:
