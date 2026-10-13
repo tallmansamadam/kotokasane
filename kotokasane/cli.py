@@ -179,6 +179,12 @@ def cmd_play(args):
     gui_main(args.video, start_ms=int(args.time * 1000) if args.time else 0, tab="player")
 
 
+def cmd_install_shortcuts(args):
+    from .install import install_shortcuts
+
+    print(install_shortcuts())
+
+
 def cmd_install_vlc(args):
     from .install import install_vlc
 
@@ -328,6 +334,9 @@ def main(argv=None):
     pl.add_argument("--time", type=float, help="start position in seconds")
     pl.set_defaults(fn=cmd_play)
 
+    isc = sub.add_parser("install-shortcuts", help="desktop and Start menu shortcuts (Windows)")
+    isc.set_defaults(fn=cmd_install_shortcuts)
+
     iv = sub.add_parser("install-vlc", help="install the VLC extension")
     iv.set_defaults(fn=cmd_install_vlc)
 
@@ -369,7 +378,7 @@ def main(argv=None):
             setattr(args, attr, native_path(getattr(args, attr)))
     if isinstance(getattr(args, "videos", None), list):
         args.videos = [native_path(v) for v in args.videos]
-    if sys.stdout.encoding and sys.stdout.encoding.lower() != "utf-8":
+    if sys.stdout is not None and sys.stdout.encoding and sys.stdout.encoding.lower() != "utf-8":  # pythonw: no stdout
         try:
             sys.stdout.reconfigure(encoding="utf-8")
         except (AttributeError, ValueError):
