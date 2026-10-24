@@ -1182,7 +1182,11 @@ class PlayerPage(QWidget):
         try:
             import vlc
 
-            args = ["--no-sub-autodetect-file", "--no-video-title-show", "--quiet", "--no-spu", "--no-osd"]
+            args = ["--no-sub-autodetect-file", "--no-video-title-show", "--quiet", "--no-spu", "--no-osd",
+                    # 5.1 audio at slowed speeds: VLC's time-stretch loses the audio clock every few seconds
+                    # (88 "playing silence"/"flushing" glitches in 26 s on the Reze Arc film vs 4 in stereo).
+                    # Downmixing to stereo first (dialogue lives in the centre channel) keeps it clean.
+                    "--stereo-mode=1"]
             if os.environ.get("KOTOKASANE_NO_AUDIO"):
                 args.append("--aout=adummy")
             if not self.settings.get("hw_decoding", False):  # D3D11VA can starve its frame pool and freeze the picture
