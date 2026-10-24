@@ -8,6 +8,7 @@ import random
 import re
 import threading
 import webbrowser
+from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
 
@@ -17,7 +18,7 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QFrame, QGridLayout, QHBoxLay
                                QScrollArea, QSizePolicy, QSlider, QTabWidget, QTextBrowser, QToolButton, QTreeWidget,
                                QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from .. import align, grammar, media, nlp, scenes
+from .. import align, grammar, media, nlp, scenes, subs
 from .. import dictionary as dictmod
 from .. import kanji as kanjimod
 from ..config import Settings
@@ -1199,6 +1200,9 @@ class PlayerPage(QWidget):
             self.placeholder.setText(f"VLC not available: {e}\nInstall VLC (64-bit) and pip install python-vlc")
 
     def load(self, video: str, target: Track | None, native: Track | None, start_ms: int = 0):
+        if self.settings.get("hide_sound_captions", True):  # text only when someone speaks
+            target = replace(target, cues=subs.speech_only(target.cues)) if target else None
+            native = replace(native, cues=subs.speech_only(native.cues)) if native else None
         self.video, self.target, self.native = video, target, native
         self.offsets = {"tl": 0, "nl": 0}
         self.paused_for_cue = None

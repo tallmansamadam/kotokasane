@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import hashlib
 import json
 import os
@@ -184,6 +186,26 @@ class Builder:
             return None, "", None, 0
         return sp, "audio", audio_onsets, 100
 
+    MIN_FIT = 0.35  # downloaded files after syncing: good ones measure 0.42-0.78, wrong files ~0.1
+    MIN_FIT_OWN = 0.2  # tracks inside the video, as timed (signs/songs dilute it): good ones 0.38+, wrong ~0
+    MIN_LINES_PER_MIN = 2.0  # a whole episode/film of dialogue, not a song or a signs-only track
+
+    def unusable(self, track: Track, score: float | None = None) -> str:
+        """Why `track` can't be the subtitles for this video's target-language audio ("" if it can)."""
+        if re.search(r"(?i)\bforced\b|signs?\s*(&|/|and)?\s*songs?\b|\bsigns only\b", track.source):
+            return "forced/signs-only track"
+        d = track.dialogue()
+        sp = self.speech()
+        if sp is not None and len(sp):
+            minutes = len(sp) * timing.RES / 60000
+            if minutes > 3 and len(d) < self.MIN_LINES_PER_MIN * minutes:
+                return f"only {len(d)} dialogue lines for {minutes:.0f} min of video"
+            if self.settings["sync"] in ("auto", "audio"):
+                fit, need = (score, self.MIN_FIT) if score is not None else (timing.fit(d, sp), self.MIN_FIT_OWN)
+                if fit < need:
+                    return f"doesn't follow the {self.settings['target_lang']} speech (fit {fit:.2f} < {need})"
+        return ""
+
     def tidy_trusted(self, track: Track) -> Track:
         """Nudge a track that shipped with the video onto the speech if it is consistently early/late."""
         if self.settings["sync"] not in ("auto", "audio"):
@@ -219,6 +241,7 @@ class Builder:
                  for t in (given_tracks or []) if t.cues]
         cands += self.gather(q, extra_files)
         trusted = [c.track for c in cands if c.track is not None and c.timing_trusted]
+        trusted = [t for t in trusted if not self.unusable(t)]  # a forced/dub-timed track is no reference
 
         for lang in (tl, nl):
             if lang == tl and s["asr"] == "always" and video:
@@ -250,12 +273,17 @@ class Builder:
     def choose(self, lang: str, cands: list[Candidate], trusted: list[Track]) -> Track | None:
         mine = [c for c in cands if c.lang == lang or (c.lang == "" and c.provider not in ("embedded",))]
         mine.sort(key=lambda c: -c.score)
-        # 1) Tracks that came with this exact video need no syncing.
-        for c in mine:
-            if c.timing_trusted and c.track and c.track.lang == lang and c.track.dialogue():
-                self.log(f"[{lang}] using {c.track.source} (timing from the video itself)")
-                self.result.sync[lang] = "from video"
-                return self.tidy_trusted(c.track)
+        # 1) Tracks that came with this exact video: the fullest one that actually follows the speech.
+        own = [c for c in mine if c.timing_trusted and c.track and c.track.lang == lang and c.track.dialogue()]
+        own.sort(key=lambda c: -len(c.track.dialogue()))
+        for c in own:
+            why = self.unusable(c.track)
+            if why:
+                self.log(f"[{lang}] skipping {c.track.source}: {why}")
+                continue
+            self.log(f"[{lang}] using {c.track.source} (timing from the video itself)")
+            self.result.sync[lang] = "from video"
+            return self.tidy_trusted(c.track)
         # 2) Everything else: fetch a few, sync each, keep the best fitting one.
         best: tuple[float, Track, timing.SyncResult] | None = None
         tried = 0
@@ -285,14 +313,17 @@ class Builder:
                                          onsets=onsets, lead_ms=lead)
                 res.method += f" vs {ref_name}"
                 self.log(f"[{lang}] {t.source}: {res.describe()}")
+                why = self.unusable(Track(cues, lang, t.source, t.fmt), res.score)
+                if why:
+                    self.log(f"[{lang}]   rejected: {why}")
+                    continue
                 if best is None or res.score > best[0]:
                     best = (res.score, Track(cues, lang, t.source, t.fmt), res)
         if best is None:
             return None
         score, track, res = best
         self.result.sync[lang] = res.describe() if res.method != "none" else "not synced (no reference)"
-        if res.method != "none" and score < 0.25:
-            self.log(f"[{lang}] warning: weak timing fit ({score:.2f}); check the subtitles visually")
+
         self.log(f"[{lang}] chose {track.source}")
         return track
 

@@ -90,6 +90,13 @@ def _corr_at(ref: np.ndarray, cues: list[Cue], length: int) -> float:
     return float(np.dot(_zscore(ref), _zscore(activity(cues, length))))
 
 
+def fit(cues: list[Cue], reference: np.ndarray) -> float:
+    """How well `cues` (as timed) follow `reference` speech: the same 0..1 score align() reports."""
+    if not cues or reference is None or not len(reference):
+        return 0.0
+    return _corr_at(reference, cues, len(reference))
+
+
 def _transform(cues: list[Cue], offset: int, scale: float) -> list[Cue]:
     return [replace(c, start=round(c.start * scale) + offset, end=round(c.end * scale) + offset) for c in cues]
 

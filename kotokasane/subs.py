@@ -491,10 +491,10 @@ def normalize(cues: list[Cue], max_duration: int = 15_000) -> list[Cue]:
             c.end = c.start + max(500, min(2000, nxt - c.start))
         if c.end - c.start > max_duration and c.kind == "dialogue":
             c.end = c.start + max_duration
-    return out
+    return mark_sounds(out)
 
 
-_SDH = re.compile(r"^[（(][^）)]{1,12}[）)]\s*|[［\[][^］\]]*[］\]]|〈[^〉]*〉")
+_SDH = re.compile(r"^[（(][^）)]{1,12}[）)]\s*|（[^）]{1,24}）|[［\[][^］\]]*[］\]]|〈[^〉]*〉")
 
 
 def strip_sdh(text: str) -> str:
@@ -512,6 +512,54 @@ def is_filler(text: str) -> bool:
     if not body:
         return True
     return len(body) <= 3 and all("぀" <= ch <= "ヿ" for ch in body) or         bool(re.fullmatch(r"(?i)(a+h*|o+h*|u+h*|e+h*|h+m+|m+|ugh|tsk|ha(ha)*|heh|huh|wow|whoa|eh)", body))
+
+
+_NOISE_KANA = set("んうふはひへほぐンウフハヒヘホグ")  # breath, grunts, laughter: ハァ, ふぅ, うう, んっ, ハハハ, ぐぐ
+_NOISE_WORDS = {"うん", "ううん", "ふん", "ほう", "ウン", "ウウン", "フン", "ホウ"}  # made of those sounds but words
+_SOUND_NOTE = re.compile(r"（[^）]{0,20}(音|声|ハウリング|警笛|いびき|あくび|寝息)）")
+
+
+def is_wordless(text: str) -> bool:
+    """A caption with nothing spoken in words: sound notes (（足音）, (door creaks)), music marks (♪～),
+    breathing/grunting/laughing (（デンジ）ハァ ハァ…, うう…, んっ, ハハハ) and onomatopoeia that comes with a
+    sound note (ジジッ…（街灯の点滅音）). Spoken reactions (ああ？, えっ, ええっ!?) and real words are kept.
+    Every line has to be wordless (two speakers can share a caption)."""
+    lines = [ln for ln in text.splitlines() if ln.strip()]
+    return bool(lines) and all(_line_wordless(ln) for ln in lines)
+
+
+def _line_wordless(line: str) -> bool:
+    core = strip_sdh(line)
+    body = _FILLER_STRIP.sub("", core)
+    if not body:
+        return True
+    kana = all("぀" <= ch <= "ヿ" for ch in body)
+    broken_up = bool(re.search(r"[…\s]", core.strip(" 　…。、！？!?")))  # う… ん？ is a groan, うん is a word
+    if kana and all(ch in _NOISE_KANA for ch in body) and (body not in _NOISE_WORDS or broken_up):
+        return True
+    katakana = all("゠" <= ch <= "ヿ" for ch in body)
+    return katakana and len(body) <= 12 and bool(_SOUND_NOTE.search(line))  # ジジッ…（街灯の点滅音）
+
+
+def mark_sounds(cues: list[Cue]) -> list[Cue]:
+    """Re-label wordless dialogue captions as kind "sound": sync ignores them (they don't follow speech)
+    and the player/exports can hide them so text appears when someone actually speaks."""
+    for c in cues:
+        if c.kind == "dialogue" and is_wordless(c.text):
+            c.kind = "sound"
+    return cues
+
+
+def speech_only(cues: list[Cue]) -> list[Cue]:
+    """Cues as shown when sound captions are hidden: no "sound" cues, speaker labels stripped."""
+    out = []
+    for c in mark_sounds([replace(c) for c in cues]):
+        if c.kind == "sound":
+            continue
+        text = strip_sdh(c.text) if c.kind == "dialogue" else c.text
+        if text:
+            out.append(replace(c, text=text))
+    return out
 
 
 def shift(cues: list[Cue], offset_ms: int, scale: float = 1.0) -> list[Cue]:

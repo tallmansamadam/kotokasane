@@ -238,3 +238,18 @@ def test_ass_furigana_layout_and_reread(tmp_path):
     back = [c for c in subs.parse(text) if subs.detect_lang(c.text) == "ja"]
     assert [c.text.replace("\n", "") for c in back] == ["日本語を勉強する", long]
     assert all(c.kind == "dialogue" for c in back)
+
+
+def test_sound_captions_are_not_speech():
+    """Closed-caption sound notes, music marks and breathing aren't shown as dialogue (they appear long
+    before anyone speaks); spoken reactions and short words stay."""
+    from kotokasane import subs
+
+    for t in ("（コードを引く音）", "♪～", "（デンジ）ハァ ハァ ハァ…", "うう…", "ん…", "う… ん？",
+              "ジジッ　ジジッ…（街灯の点滅音）", "タッタッ…（足音）\n（虎杖悠仁）はぁ　はぁ…。", "(door creaks)"):
+        assert subs.is_wordless(t), t
+    for t in ("仕事行くか", "うん", "はい", "ああ？", "ええっ!?", "ほう～。", "（コベニ）それなら よかった （姫野）はっ…",
+              "Huh?", "♪ 歌詞 ♪"):
+        assert not subs.is_wordless(t), t
+    shown = subs.speech_only([subs.Cue(0, 1000, "（足音）"), subs.Cue(2000, 3000, "（デンジ）仕事行くか")])
+    assert [c.text for c in shown] == ["仕事行くか"]

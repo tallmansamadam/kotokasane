@@ -9,6 +9,9 @@ language is ever shown early or late.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
+from . import subs
 from .config import Settings
 from .subs import Cue, Track, fmt_ass_time, fmt_srt_time, fmt_vtt_time, strip_sdh
 
@@ -21,12 +24,15 @@ def filter_cues(track: Track | None, settings: Settings) -> list[Cue]:
     if track is None:
         return []
     out = []
-    for c in track.cues:
+    for c in subs.mark_sounds([replace(c) for c in track.cues]):  # also for tracks cached before "sound" existed
         if c.kind == "sign" and not settings["include_signs"]:
             continue
         if c.kind == "song" and not settings["include_songs"]:
             continue
-        text = strip_sdh(c.text) if settings["strip_sdh"] else c.text
+        hide = settings["hide_sound_captions"]
+        if c.kind == "sound" and hide:
+            continue
+        text = strip_sdh(c.text) if settings["strip_sdh"] or (hide and c.kind == "dialogue") else c.text
         if text:
             out.append(Cue(c.start, c.end, text, c.style, c.kind, c.mt))
     return out

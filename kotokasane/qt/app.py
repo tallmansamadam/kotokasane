@@ -724,7 +724,10 @@ class SettingsPage(QWidget):
     ]
     BOOLS = [("Furigana in .ass / exports / VLC", "ass_furigana"), ("Fill lines one language is missing", "fill_gaps"),
              ("Allow cards from machine-translated lines", "mine_from_mt"), ("Include signs", "include_signs"),
-             ("Include songs", "include_songs"), ("Strip speaker labels / sound notes", "strip_sdh"),
+             ("Include songs", "include_songs"),
+             ("Hide sound captions (（足音）, ♪～, panting, speaker labels) so text appears only with speech",
+              "hide_sound_captions"),
+             ("Strip speaker labels / sound notes in exported files", "strip_sdh"),
              ("Also write .ja.srt / .en.srt next to the video", "write_singles"),
              ("GPU video decoding (can freeze the picture on some files; restart the app after changing)", "hw_decoding")]
 
