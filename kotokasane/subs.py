@@ -45,7 +45,7 @@ class Track:
 
     def to_json(self) -> dict:
         return {"lang": self.lang, "source": self.source, "fmt": self.fmt,
-                "cues": [asdict(c) for c in self.cues]}
+                "cues": [{**asdict(c), "start": int(c.start), "end": int(c.end)} for c in self.cues]}  # numpy ints from sync
 
     @classmethod
     def from_json(cls, d: dict) -> "Track":

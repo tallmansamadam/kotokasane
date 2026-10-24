@@ -52,7 +52,9 @@ def video_key(path: str) -> str:
 
 
 # Bump when the rules for choosing/syncing subtitles change, so older builds are redone, not replayed.
-BUILD_VERSION = 2  # 2: reject tracks that don't follow the target-language speech
+# Named so a cached build says which rules made it. Order matters: older names are rebuilt.
+BUILD_RULES = ["v1-original", "v2-speech-checked"]  # v2: reject tracks that don't follow the target-language speech
+BUILD_VERSION = BUILD_RULES[-1]
 
 
 def cached(video: str) -> BuildResult | None:
@@ -60,8 +62,8 @@ def cached(video: str) -> BuildResult | None:
     if f.exists():
         try:
             data = json.loads(f.read_text("utf-8"))
-            if data.get("build_version", 1) < BUILD_VERSION:
-                return None
+            if data.get("build_version", BUILD_RULES[0]) != BUILD_VERSION:
+                return None  # made under older rules: rebuild
             return BuildResult.from_json(data)
         except (OSError, ValueError, TypeError):
             return None
