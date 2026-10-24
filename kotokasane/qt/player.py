@@ -7,6 +7,7 @@ import os
 import random
 import re
 import threading
+import time as _time
 import webbrowser
 from dataclasses import replace
 from functools import lru_cache
@@ -930,6 +931,9 @@ class PlayerPage(QWidget):
         self.tick = QTimer(self)
         self.tick.timeout.connect(self._tick)
         self.tick.start(25)
+        self._slow_seek = None  # (target ms, started) while a seek runs at 1x (see seek_to)
+        self._slow_seek_timer = QTimer(self)
+        self._slow_seek_timer.timeout.connect(self._finish_slow_seek)
         self.watchdog = QTimer(self)
         self.watchdog.timeout.connect(self._video_watchdog)
         self.watchdog.start(1000)
@@ -1374,10 +1378,28 @@ class PlayerPage(QWidget):
         locked = self._first_locked_scene()
         if locked is not None and ms >= self.scene_list[locked].start:
             ms = self.scene_list[locked].start
+        rate = float(self.speed.currentText()[:-1])
+        if rate < 0.99:
+            # VLC lands on the keyframe before `ms` and then holds the picture until its clock catches up,
+            # at playback speed: at 0.5x a line jump took 5-9 s. Seek at 1x and slow down again once the
+            # clock is running from the target (~0.3 s).
+            self.mp.set_rate(1.0)
+            self._slow_seek = (ms, _time.perf_counter())
+            self._slow_seek_timer.start(20)
         self.mp.set_time(ms)
         self.clock.jump(ms)
         self.paused_for_cue = None
         self._render(force=True)
+
+    def _finish_slow_seek(self):
+        if self.mp is None or self._slow_seek is None:
+            self._slow_seek_timer.stop()
+            return
+        target, started = self._slow_seek
+        if self.mp.get_time() > target + 20 or _time.perf_counter() - started > 1.5 or not self.mp.is_playing():
+            self._slow_seek_timer.stop()
+            self._slow_seek = None
+            self.mp.set_rate(float(self.speed.currentText()[:-1]))
 
     def _cue_at(self, cues, starts, t, offset):
         i = bisect.bisect_right(starts, t - offset) - 1
