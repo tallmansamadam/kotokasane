@@ -51,11 +51,18 @@ def video_key(path: str) -> str:
     return hashlib.sha1(sig.encode("utf-8", "surrogatepass")).hexdigest()[:16]
 
 
+# Bump when the rules for choosing/syncing subtitles change, so older builds are redone, not replayed.
+BUILD_VERSION = 2  # 2: reject tracks that don't follow the target-language speech
+
+
 def cached(video: str) -> BuildResult | None:
     f = cache_dir() / "tracks" / f"{video_key(video)}.json"
     if f.exists():
         try:
-            return BuildResult.from_json(json.loads(f.read_text("utf-8")))
+            data = json.loads(f.read_text("utf-8"))
+            if data.get("build_version", 1) < BUILD_VERSION:
+                return None
+            return BuildResult.from_json(data)
         except (OSError, ValueError, TypeError):
             return None
     return None
@@ -64,7 +71,9 @@ def cached(video: str) -> BuildResult | None:
 def save_cache(result: BuildResult):
     d = cache_dir() / "tracks"
     d.mkdir(exist_ok=True)
-    (d / f"{video_key(result.video)}.json").write_text(json.dumps(result.to_json(), ensure_ascii=False), "utf-8")
+    data = result.to_json()
+    data["build_version"] = BUILD_VERSION
+    (d / f"{video_key(result.video)}.json").write_text(json.dumps(data, ensure_ascii=False), "utf-8")
 
 
 class Builder:
