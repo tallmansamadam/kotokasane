@@ -874,9 +874,11 @@ class LookupPopup(QWidget):
             lay.addLayout(built)
         status = player.statuses.get(w.lemma, NEW)
         row = QHBoxLayout()
+        self.status_btns = {}
         for label, st in (("Known", KNOWN), ("Learning", LEARNING), ("Ignore", IGNORED)):
             b = QPushButton(("✓ " if status == st else "") + label)
-            b.clicked.connect(lambda _=False, st=st: (player.set_status(w.lemma, st), self.close()))
+            b.clicked.connect(lambda _=False, st=st: self._mark(w.lemma, st))  # stays open: keep exploring the word
+            self.status_btns[st] = (b, label)
             row.addWidget(b)
         meaning = entries[0].short(3) if entries else ""
         add = QPushButton("＋ Card")
@@ -910,11 +912,29 @@ class LookupPopup(QWidget):
         lay.addWidget(self.msg)
         if cue.mt:
             lay.addWidget(QLabel(f"<span style='color:{T.DANGER}; font-size:11px'>This line is machine translated.</span>"))
+        close = QToolButton(frame)
+        close.setText("✕")
+        close.setToolTip("Close (Esc, or click outside)")
+        close.setCursor(Qt.CursorShape.PointingHandCursor)
+        close.setStyleSheet(f"QToolButton {{ border:none; color:{T.FAINT}; font-size:14px; }} QToolButton:hover {{ color:{T.TEXT}; }}")
+        close.clicked.connect(self.close)
+        close.move(frame.width() - 30, 8)
+        self._player = player
         self.adjustSize()
         self.move(int(gpos.x() - 30), int(gpos.y() - self.height() - 6))
 
 
 # ------------------------------------------------------------------------------- the gate
+
+
+def _popup_mark(self, lemma, status):
+    self._player.set_status(lemma, status)
+    for st, (b, label) in self.status_btns.items():
+        b.setText(("✓ " if st == status else "") + label)
+    self.msg.setText({KNOWN: "Marked as known", LEARNING: "Marked as learning", IGNORED: "Ignored"}[status])
+
+
+LookupPopup._mark = _popup_mark
 
 
 class GateDialog(QDialog):
