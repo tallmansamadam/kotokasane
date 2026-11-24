@@ -1413,6 +1413,9 @@ class PlayerPage(QWidget):
         self.tl_starts = [c.start for c in self.tl_cues]
         self.nl_starts = [c.start for c in self.nl_cues]
         streams, duration = media.probe(video)
+        # audio only (a podcast): no picture to show or to watch for freezes - the subtitles get the room
+        self.has_video = any(st.kind == "video" for st in streams) or not streams
+        self.video_frame.setVisible(self.has_video)
         self.duration = int(duration * 1000)
         self.dur_lbl.setText(fmt_ms(self.duration))
         self.audio_stream = media.pick_audio(streams, self.tl_lang)
@@ -1687,7 +1690,7 @@ class PlayerPage(QWidget):
 
         import vlc
 
-        if self.mp is None or not self.mp.is_playing():
+        if self.mp is None or not self.mp.is_playing() or not getattr(self, "has_video", True):
             self._wd = None
             return
         m = self.mp.get_media()

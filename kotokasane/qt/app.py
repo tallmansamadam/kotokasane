@@ -22,6 +22,7 @@ from ..config import VERSION, Settings, cache_dir, data_dir, handoff_dir
 from ..study import Study
 from . import theme as T
 from .player import PlayerPage, StudyLine, pos_legend
+from .reader import ReadPage
 from .processing import ProcessingView
 from .theme import Fonts, font
 
@@ -90,10 +91,12 @@ class MainWindow(QMainWindow):
         self.player = PlayerPage(self, self.settings, self.study)
         self.builder = BuilderPage(self)
         self.review = ReviewPage(self)
+        self.read = ReadPage(self)
         self.settings_page = SettingsPage(self)
         self.rail_group = QButtonGroup(self)
         for i, (icon, label, page) in enumerate((("player", "Player", self.player), ("subtitles", "Subtitles", self.builder),
-                                                  ("review", "Review", self.review), ("settings", "Settings", self.settings_page))):
+                                                  ("review", "Review", self.review), ("book", "Read", self.read),
+                                                  ("settings", "Settings", self.settings_page))):
             self.stack.addWidget(page)
             b = self._rail_button(icon, label)
             b.setCheckable(True)
@@ -152,6 +155,10 @@ class MainWindow(QMainWindow):
     def cache_path(self, *parts) -> Path:
         return cache_dir().joinpath(*parts)
 
+    @property
+    def processing_index(self) -> int:
+        return self.stack.indexOf(self.processing)
+
     def go(self, i: int):
         self.stack.setCurrentIndex(i)
         if self.rail_group.button(i):
@@ -199,12 +206,15 @@ class MainWindow(QMainWindow):
                 self.showNormal()
             screen = self.screen().availableGeometry()
             w, h = int(self.settings.get("pip_w", 600)), int(self.settings.get("pip_h", 470))
+            if not getattr(self.player, "has_video", True):  # a podcast: just a floating subtitle strip
+                h = self.player.subs.height() + self.player.pip_bar.sizeHint().height() + 8
             self.resize(w, h)
             self.move(screen.right() - w - 24, screen.bottom() - h - 48)
             _topmost(self, True)
             self.status("Picture-in-picture: Ctrl+P to go back")
         else:
-            self.settings["pip_w"], self.settings["pip_h"] = self.width(), self.height()
+            if getattr(self.player, "has_video", True):
+                self.settings["pip_w"], self.settings["pip_h"] = self.width(), self.height()
             _topmost(self, False)
             self.player.set_pip(False)
             self.rail.show()
@@ -221,7 +231,9 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------------------ files
 
-    def open_video(self, path: str | None = None, start_ms: int = 0, extra: dict | None = None):
+    def open_video(self, path: str | None = None, start_ms: int = 0, extra: dict | None = None, transcribe: bool = False):
+        """`transcribe`: audio with no subtitles anywhere (a podcast episode) - skip the subtitle search and
+        transcribe the Japanese straight away."""
         if not path:
             path, _ = QFileDialog.getOpenFileName(self, "Open video", "", VIDEO_FILTER)
         if not path:
@@ -231,7 +243,10 @@ class MainWindow(QMainWindow):
         if hit and hit.tracks and not extra:
             self.play(path, hit, start_ms)
             return
-        self.builder.run(path, extra=extra, then_play=True, start_ms=start_ms)
+        if transcribe:
+            self.builder.run(path, extra=extra, then_play=True, start_ms=start_ms, online=False, asr="always")
+        else:
+            self.builder.run(path, extra=extra, then_play=True, start_ms=start_ms)
 
     def play(self, path, result: pipeline.BuildResult, start_ms=0):
         tl, nl = self.settings["target_lang"], self.settings["native_lang"]
@@ -413,7 +428,8 @@ class BuilderPage(QWidget):
         self.progress.setValue(0)
         self._refresh_handoffs()
 
-    def run(self, video: str | None = None, extra: dict | None = None, then_play=False, start_ms=0):
+    def run(self, video: str | None = None, extra: dict | None = None, then_play=False, start_ms=0,
+            online: bool | None = None, asr: str | None = None):
         if self.busy:
             return
         video = video or self.video.text().strip()
@@ -441,7 +457,7 @@ class BuilderPage(QWidget):
         self._start()
         anim = self.win.processing
         if then_play:  # opened/dropped a video: show the chainsaw pup instead of the form
-            self.win.go(4)
+            self.win.go(self.win.processing_index)
             anim.start(f"Preparing {Path(video).name}")
         else:
             self.win.go(1)
@@ -452,7 +468,8 @@ class BuilderPage(QWidget):
 
         def work():
             try:
-                b = pipeline.Builder(s, log=self.write, online=self.online.isChecked())
+                settings = _Overlay(s, asr=asr) if asr else s  # one-off choice, not saved
+                b = pipeline.Builder(settings, log=self.write, online=self.online.isChecked() if online is None else online)
                 b.progress = transcribing
                 res = b.build(video, query=query, extra_files=extra)
                 self.win.call(lambda: self._done(res, then_play, start_ms))
@@ -896,6 +913,25 @@ class SettingsPage(QWidget):
         from ..install import install_vlc
 
         QMessageBox.information(self, "VLC extension", install_vlc())
+
+
+class _Overlay:
+    """Settings with a few values changed for one build, leaving the saved settings alone."""
+
+    def __init__(self, base, **changes):
+        self.base, self.changes = base, changes
+
+    def __getitem__(self, key):
+        return self.changes[key] if key in self.changes else self.base[key]
+
+    def get(self, key, default=None):
+        return self.changes[key] if key in self.changes else self.base.get(key, default)
+
+    def __setitem__(self, key, value):
+        self.base[key] = value
+
+    def save(self):
+        self.base.save()
 
 
 def _topmost(win, on: bool):
