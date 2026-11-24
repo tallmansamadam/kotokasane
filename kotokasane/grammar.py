@@ -385,3 +385,129 @@ def explain_with_claude(line: str, native: str, settings) -> str:
     db.execute("INSERT OR REPLACE INTO e VALUES (?,?)", (key, text))
     db.commit()
     return text
+
+
+# ------------------------------------------------------------------- forms in more detail
+
+# How each ending is built, what it adds, and the tone it carries (keyed like ENDINGS' first field).
+FORM_DETAILS = {
+    "causative": "Built on the negative stem: 食べ→食べさせる, 書か→書かせる, する→させる. 'Make' or 'let' someone do it; "
+                 "with ください/もらう/くれる it asks for permission: 行かせてください = please let me go.",
+    "passive or potential": "Negative stem + れる/られる. Passive (被害 'suffering' passive: 雨に降られた = I got rained on), "
+                            "potential (食べられる = can eat; casual speech often drops ら: 食べれる), or polite-honorific "
+                            "(先生が来られた). Context decides.",
+    "negative": "Negative stem + ない: 行か+ない, 食べ+ない. Casual. Polite equivalent: 〜ません. Past: 〜なかった.",
+    "negative (old/rough)": "ん/ぬ instead of ない: 知らん, 分からん. Older, rural, gruff or dialect-sounding; also in set "
+                            "phrases (すまん, 構わん).",
+    "negative (Kansai)": "Kansai-ben negative: 行かへん, 知らへん = 行かない, 知らない. Friendly, regional.",
+    "past / completed": "た/だ after the た-stem: 書い+た, 読ん+だ. Finished action, or a realisation (あった！ = there it is!).",
+    "polite": "Stem + ます (〜ません, 〜ました, 〜ましょう). Standard polite speech to strangers, superiors, customers.",
+    "want to": "Stem + たい: 行きたい = I want to go. Conjugates like an い-adjective (行きたくない). About yourself or questions "
+               "to the listener; for others use 〜たがる.",
+    "seems to want": "Stem + たがる: 行きたがる = (they) want to go, judging by their behaviour.",
+    "volitional": "Let's / I'll: 行こう, 食べよう. Polite: 〜ましょう. 〜ようと思う = I'm thinking of doing. Casual among friends.",
+    "negative volition": "Stem + まい: 行くまい = I will not go / probably won't. Literary, formal or old-fashioned.",
+    "te-form": "Links actions (起きて、食べて), makes requests (見て = look), and joins helper verbs (〜ている, 〜てしまう, 〜てくれる).",
+    "ongoing / resulting state": "て + いる: doing now (食べている) or a lasting result (結婚している = is married). Casual: "
+                                 "〜てる (食べてる).",
+    "do in advance": "て + おく: do it now for later (買っておく). Casual: 〜とく (買っとく).",
+    "completion / regret": "て + しまう: finish completely, or 'oops, ended up doing'. Casual: 〜ちゃう/〜じゃう (食べちゃった).",
+    "going on": "て + いく: a change continuing from now on (増えていく), or 'go and do'.",
+    "coming": "て + くる: a change up to now (寒くなってきた), or 'go, do, and come back'.",
+    "try": "て + みる: try doing and see (食べてみる).",
+    "resulting state": "て + ある: has been done (by someone, on purpose): 書いてある = it's written (there).",
+    "favour received": "て + くれる/もらう: someone does it for me / I get someone to do it. Shows gratitude or a request.",
+    "favour given": "て + あげる/やる: do something for someone. やる is blunt (to inferiors, pets, plants).",
+    "conditional": "Conditional ば form: 行けば = if (I) go; 〜なければ = if not → must (〜なきゃ casual).",
+    "contraction of ては/では": "ちゃ/じゃ = ては/では: 見ちゃだめ = you mustn't look. Casual speech.",
+    "looks like": "Stem + そう: looks like / about to (雨が降りそう). After a plain sentence (降るそう) it means 'I hear'.",
+    "apparently": "らしい: apparently / seems (from evidence or hearsay); after a noun: typical of (男らしい).",
+    "copula": "だ (casual) / です (polite) = is. Dropping it is common in casual speech, especially for women and in questions.",
+    "copula (Kansai)": "Kansai-ben や = だ: そうや = そうだ. Friendly, regional.",
+}
+
+# JMdict usage tags -> what they tell you about who says it and when
+MISC_REGISTER = {
+    "hon": ("honorific", "sonkeigo: raises the person you talk about", "honorific"),
+    "hum": ("humble", "kenjōgo: lowers yourself / your side", "humble"),
+    "pol": ("polite", "teineigo", "polite"),
+    "form": ("formal", "formal or literary", "formal"),
+    "col": ("colloquial", "everyday spoken Japanese", "casual"),
+    "fam": ("familiar", "between friends and family", "casual"),
+    "sl": ("slang", "slang", "slang"),
+    "net-sl": ("internet slang", "internet slang", "slang"),
+    "vulg": ("vulgar", "crude or offensive", "rough"),
+    "derog": ("derogatory", "insulting", "rough"),
+    "male": ("masculine", "mostly used by men", "neutral"),
+    "fem": ("feminine", "mostly used by women", "neutral"),
+    "chn": ("children's language", "baby talk / to children", "casual"),
+    "joc": ("jocular", "joking, humorous", "casual"),
+    "arch": ("archaic", "old-fashioned; in period dramas", "formal"),
+    "obs": ("obsolete", "no longer used", "formal"),
+    "dated": ("dated", "sounds old-fashioned", "formal"),
+    "rare": ("rare", "rarely used", "neutral"),
+    "poet": ("poetic", "poetic", "formal"),
+    "ksb": ("Kansai", "Kansai-ben", "dialect"),
+    "on-mim": ("onomatopoeia", "sound or manner word (擬音語・擬態語)", "neutral"),
+    "id": ("idiom", "idiomatic expression", "neutral"),
+    "yoji": ("4-kanji idiom", "yojijukugo", "neutral"),
+    "uk": ("usually kana", "usually written in kana", "neutral"),
+}
+
+# endings that colour the tone of a word (surface, or base when surface is None)
+_TONE = [
+    (lambda t: t.surface in ("ねえ", "ねぇ", "ねー") and t.base in ("ない",), ("rough casual", "ない→ねえ: blunt, masculine, gruff", "rough")),
+    (lambda t: t.surface in ("ちゃう", "じゃう", "ちゃっ", "じゃっ", "ちゃ", "じゃ", "とく", "てる", "とい"), ("casual", "contracted form used in relaxed speech", "casual")),
+    (lambda t: t.base in ("ます",) or t.surface in ("です", "でし"), ("polite", "です/ます: polite speech", "polite")),
+    (lambda t: t.surface in ("っす", "す") and t.pos == "助動詞", ("casual-polite", "っす: polite-ish, used by juniors/athletes", "casual")),
+    (lambda t: t.surface in ("へん", "ひん", "や", "はる", "おる"), ("Kansai", "Kansai-ben ending", "dialect")),
+    (lambda t: t.surface in ("ん",) and t.base in ("ぬ", "ん"), ("rough/old", "ん for ない: gruff or old-fashioned", "rough")),
+    (lambda t: t.base in ("なさる", "いらっしゃる", "おっしゃる", "くださる", "召し上がる"), ("honorific", "sonkeigo verb", "honorific")),
+    (lambda t: t.base in ("いたす", "申す", "参る", "伺う", "存じる", "おる") and t.pos == "動詞", ("humble", "kenjōgo verb", "humble")),
+]
+
+
+def register(word: nlp.Word, entries) -> list[tuple[str, str, str]]:
+    """How common the word is and its tone: [(label, explanation, kind)] with kind in common/polite/honorific/
+    humble/formal/casual/slang/rough/dialect/neutral."""
+    out: list[tuple[str, str, str]] = []
+    e0 = entries[0] if entries else None
+    if e0 is not None:
+        r = e0.rank
+        out.append(("very common", "among the most frequent words", "common") if r <= 12 else
+                   ("common", "a common word", "common") if r <= 24 else
+                   ("less common", "seen less often", "neutral") if r <= 48 else
+                   ("uncommon", "not in the common-word lists", "neutral"))
+        seen = set()
+        for s in e0.senses[:2]:
+            for m in s.get("misc", []):
+                if m in MISC_REGISTER and m not in seen and m != "uk":
+                    seen.add(m)
+                    out.append(MISC_REGISTER[m])
+    for t in word.tokens[1:] if word.tokens else []:
+        for test, badge in _TONE:
+            if test(t) and badge not in out:
+                out.append(badge)
+    head = word.tokens[0] if word.tokens else None
+    if head is not None:
+        for test, badge in _TONE[-2:]:  # honorific / humble verbs themselves
+            if test(head) and badge not in out:
+                out.append(badge)
+    labels, unique = set(), []
+    for b in out:
+        if b[0] not in labels:
+            labels.add(b[0])
+            unique.append(b)
+    return unique
+
+
+def form_details(word: nlp.Word) -> list[tuple[str, str, str]]:
+    """For each ending in a conjugated word: (piece, short meaning, full explanation)."""
+    out = []
+    for k, t in enumerate(word.tokens):
+        if k == 0:
+            continue
+        g = ending_gloss(t)
+        if g:
+            out.append((t.surface, f"{g[0]}: {g[1]}", FORM_DETAILS.get(g[0], "")))
+    return out

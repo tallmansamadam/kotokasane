@@ -630,6 +630,29 @@ def pos_legend() -> QWidget:
     return box
 
 
+REG_COLORS = {"common": T.ACCENT, "polite": T.TEAL, "honorific": "#c39bff", "humble": "#7fb3ff", "formal": "#aab3c5",
+              "casual": T.AMBER, "slang": "#ff7eb6", "rough": T.DANGER, "dialect": "#7ee0b0", "neutral": T.MUTED}
+
+
+def register_row(w: nlp.Word, entries) -> QWidget | None:
+    """Small coloured badges: how common the word is and its tone (polite, casual, rough, Kansai...)."""
+    badges = grammar.register(w, entries)
+    if not badges:
+        return None
+    box = QWidget()
+    row = QHBoxLayout(box)
+    row.setContentsMargins(0, 2, 0, 2)
+    row.setSpacing(6)
+    for label, tip, kind in badges:
+        c = REG_COLORS.get(kind, T.MUTED)
+        lab = QLabel(label)
+        lab.setToolTip(tip)
+        lab.setStyleSheet(f"color:{c}; border:1px solid {c}; border-radius:8px; padding:1px 7px; font-size:11px")
+        row.addWidget(lab)
+    row.addStretch()
+    return box
+
+
 def kanji_in_word(w: nlp.Word) -> dict[str, tuple[str, str]]:
     """Each kanji of the word -> (its reading in this word, 'on'/'kun'), where that can be told."""
     out: dict[str, tuple[str, str]] = {}
@@ -658,7 +681,11 @@ def breakdown_grid(w: nlp.Word, d) -> QGridLayout | None:
         a = SpeakLabel(piece + (f"<br><span style='font-size:10px; color:{T.FAINT}'>{rd}</span>"
                                 if rd and rd != nlp.kata_to_hira(piece) else ""), rd or piece)
         a.setFont(font(Fonts.jp, 15, QFont.Weight.Bold))
-        b = QLabel(desc)
+        detail = ""
+        if 0 < r < len(w.tokens) and len(w.tokens) == len(parts):
+            g = grammar.ending_gloss(w.tokens[r])
+            detail = grammar.FORM_DETAILS.get(g[0], "") if g else ""
+        b = QLabel(desc + (f"<br><span style='color:{T.FAINT}; font-size:11px'>{detail}</span>" if detail else ""))
         b.setWordWrap(True)
         b.setStyleSheet(f"color:{T.MUTED}; font-size:12px")
         grid.addWidget(a, r, 0, Qt.AlignmentFlag.AlignTop)
@@ -687,6 +714,9 @@ class WordCard(QWidget):
         e0 = entries[0] if entries else None
         for widget in word_head(w, e0, whole, 28):
             lay.addWidget(widget)
+        reg = register_row(w, entries)
+        if reg:
+            lay.addWidget(reg)
         if e0:
             for i, s in enumerate(e0.senses[:3], 1):
                 lab = QLabel(f"<span style='color:{T.FAINT}'>{i}.</span> " + "; ".join(s["gloss"][:4]))
@@ -822,6 +852,9 @@ class LookupPopup(QWidget):
         reading = entries[0].reading if entries else w.lemma_reading
         for widget in word_head(w, entries[0] if entries else None, whole, 26):
             lay.addWidget(widget)
+        reg = register_row(w, entries)
+        if reg:
+            lay.addWidget(reg)
         for e in entries:
             if len(entries) > 1 and e is entries[1]:
                 other = QLabel("OTHER POSSIBLE WORDS")
@@ -853,8 +886,23 @@ class LookupPopup(QWidget):
         self.msg.setStyleSheet(f"color:{T.TEAL}; font-size:12px")
         headword = entries[0].headword if whole and entries else w.lemma  # a set phrase is carded whole
         add.clicked.connect(lambda: self.msg.setText(player.add_card(headword, reading, meaning, cue)))
+        add.setToolTip("Sentence card for this line (words from the same line share one card)")
         row.addWidget(add)
         lay.addLayout(row)
+        more = QHBoxLayout()
+        kanji = [ch for ch in dict.fromkeys(w.text) if nlp.KANJI.match(ch)]
+        if kanji:
+            kb = QPushButton(f"＋ Kanji card{'s' if len(kanji) > 1 else ''} ({' '.join(kanji)})")
+            kb.setToolTip("A card for each kanji: meaning, readings, stroke order and your words that use it")
+            kb.clicked.connect(lambda: self.msg.setText(player.add_kanji_cards(w)))
+            more.addWidget(kb)
+        if grammar.form_details(w):
+            fb = QPushButton("＋ Form card")
+            fb.setToolTip("A card for this conjugated form: what each ending does, with this sentence")
+            fb.clicked.connect(lambda: self.msg.setText(player.add_form_card(w, cue)))
+            more.addWidget(fb)
+        more.addStretch()
+        lay.addLayout(more)
         jisho = QPushButton("Open in jisho.org")
         jisho.setProperty("class", "ghost")
         jisho.clicked.connect(lambda: webbrowser.open(f"https://jisho.org/search/{w.text}"))
@@ -1872,6 +1920,45 @@ class PlayerPage(QWidget):
         if not quiet:
             self.app.status(f"Card added: {lemma}")
         return f"Added card #{card_id}"
+
+    def add_kanji_cards(self, w: nlp.Word) -> str:
+        kdb = kanjimod.shared()
+        if kdb is None:
+            return "Kanji data not installed (Settings)"
+        here = kanji_in_word(w)
+        made = []
+        for ch in dict.fromkeys(w.text):
+            k = kdb.get(ch) if nlp.KANJI.match(ch) else None
+            if k is None:
+                continue
+            words = self.study.words_with(ch)
+            if not any(x[0] == w.lemma for x in words):
+                words.insert(0, (w.lemma, w.lemma_reading, ""))
+            details = {"on": k.on[:4], "kun": k.kun[:4], "strokes": k.strokes, "grade": k.grade, "jlpt": k.jlpt,
+                       "freq": k.freq, "words": words[:8], "seen_in": w.text, "reading_here": here.get(ch, ("", ""))[0]}
+            self.study.add_kanji_card(ch, "、".join((k.on + k.kun)[:4]), ", ".join(k.meanings[:4]), details)
+            made.append(ch)
+        self.app.status(f"Kanji card{'s' if len(made) > 1 else ''}: {' '.join(made)}")
+        return f"Kanji card{'s' if len(made) > 1 else ''} saved: {' '.join(made)}" if made else "No kanji data for these"
+
+    def add_form_card(self, w: nlp.Word, cue: Cue) -> str:
+        details = grammar.form_details(w)
+        if not details:
+            return "Nothing conjugated here"
+        d = dictmod.shared()
+        _, entries, _ = word_entries(w, 1)
+        meaning = entries[0].short(2) if entries else ""
+        start, end = cue.start + self.offsets["tl"], cue.end + self.offsets["tl"]
+        audio = self.study.media_dir() / f"ds_{video_key(self.video)}_{start}.mp3"
+        if not audio.exists():
+            threading.Thread(target=lambda: media.extract_clip(self.video, start, end, audio, self.audio_stream),
+                             daemon=True).start()
+        info = {"parts": [(p, g) for p, g, _ in details], "notes": [n for _, _, n in details if n],
+                "breakdown": grammar.breakdown(w, d), "register": [b[0] for b in grammar.register(w, entries)]}
+        cid = self.study.add_form_card(w.text, w.lemma, meaning, info, cue.text.replace("\n", " "), self.native_for(cue),
+                                       self.video, start, end, str(audio), "mt" if cue.mt else "")
+        self.app.status(f"Form card: {w.text}")
+        return f"Form card #{cid}: {w.text}"
 
     def native_for(self, cue: Cue) -> str:
         best, best_ov = "", 0

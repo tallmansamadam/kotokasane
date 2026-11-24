@@ -54,3 +54,33 @@ def test_srs_and_gates(tmp_path):
     s.unlock("vid", 0)
     s.unlock("vid", 1)
     assert s.unlocked("vid") == {0, 1}
+
+
+def test_one_card_per_line_and_card_kinds(tmp_path):
+    from kotokasane.study import Study
+
+    s = Study(tmp_path / "s.db")
+    a = s.add_card("本当", "ほんとう", "really", "本当にいい場所なの", video="v.mkv", start_ms=1000)
+    b = s.add_card("場所", "ばしょ", "place", "本当にいい場所なの", video="v.mkv", start_ms=1000)
+    assert a == b  # same line: one card, two targets
+    (card,) = s.all_cards()
+    assert [t["lemma"] for t in card.targets] == ["本当", "場所"]
+    k = s.add_kanji_card("場", "ジョウ、ば", "place", {"on": ["ジョウ"], "kun": ["ば"]})
+    assert s.add_kanji_card("場", "", "", {}) == k  # one card per kanji
+    s.add_form_card("付き合えねえ", "付き合える", "to associate", {"parts": [["ねえ", "negative"]]}, "お前とは付き合えねえ")
+    kinds = sorted(c.kind for c in s.all_cards())
+    assert kinds == ["form", "kanji", "sentence"]
+    assert s.words_with("場")[0][0] == "場所"
+
+
+def test_kanji_readings_inside_words():
+    import pytest
+
+    from kotokasane import kanji
+
+    if not kanji.installed():
+        pytest.skip("kanji data not installed")
+    assert [r for _, r, _ in kanji.split_reading("日本語", "にほんご")] == ["に", "ほん", "ご"]
+    assert [r for _, r, _ in kanji.split_reading("学校", "がっこう")] == ["がっ", "こう"]
+    assert [r for _, r, _ in kanji.split_reading("人々", "ひとびと")] == ["ひと", "びと"]
+    assert kanji.split_reading("今日", "きょう") is None  # read as a whole

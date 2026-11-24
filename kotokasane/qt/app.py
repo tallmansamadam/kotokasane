@@ -659,12 +659,33 @@ class ReviewPage(QWidget):
         self.card = self.cards.pop(0)
         self.revealed = False
         c = self.card
-        # the sentence as in the player: furigana, parts of speech coloured, hover a word for its card
-        self.line = StudyLine(self.win.settings, self.win.study, highlight={c.lemma: T.ACCENT})
-        self.line.set_line(c.sentence, c.sentence_native)
+        self.line = None
         self.area_lay.addStretch()
-        self.area_lay.addWidget(self.line)
-        self.area_lay.addWidget(pos_legend())
+        kind_lbl = QLabel({"kanji": "KANJI CARD", "form": "FORM CARD"}.get(c.kind, "SENTENCE CARD"))
+        kind_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        kind_lbl.setStyleSheet(f"color:{T.ACCENT}; font-size:11px; font-weight:700; letter-spacing:2px")
+        self.area_lay.addWidget(kind_lbl)
+        if c.kind == "kanji":
+            big = QLabel(c.lemma)
+            big.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            big.setStyleSheet(f"font-family:'{Fonts.jp}'; font-size:120px; font-weight:600")
+            self.area_lay.addWidget(big)
+            ask = QLabel("Meaning and readings?" + (f"  (seen in {c.data.get('seen_in')})" if c.data.get("seen_in") else ""))
+            ask.setObjectName("muted")
+            ask.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.area_lay.addWidget(ask)
+        else:
+            # the sentence as in the player: furigana, parts of speech coloured, hover a word for its card
+            targets = {c.reading: T.ACCENT} if c.kind == "form" else {t["lemma"]: T.ACCENT for t in c.targets}
+            self.line = StudyLine(self.win.settings, self.win.study, highlight=targets)
+            self.line.set_line(c.sentence or c.lemma, c.sentence_native)
+            self.area_lay.addWidget(self.line)
+            self.area_lay.addWidget(pos_legend())
+            if c.kind == "form":
+                ask = QLabel(f"What does the form 「{c.lemma}」 express here?")
+                ask.setObjectName("muted")
+                ask.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                self.area_lay.addWidget(ask)
         if c.tag:
             t = QLabel("machine translated" if c.tag == "mt" else "from speech recognition")
             t.setObjectName("faint")
@@ -692,19 +713,20 @@ class ReviewPage(QWidget):
             return
         self.revealed = True
         c = self.card
-        self.line.show_native(True)
-        w = QLabel(f"<span style='font-family:\"{Fonts.jp}\"; font-size:24px; font-weight:700'>{c.lemma}</span>"
-                   f"&nbsp;&nbsp;<span style='color:{T.MUTED}; font-size:16px'>{c.reading}</span>")
-        w.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.answer.addWidget(w)
-        for text, name in ((c.meaning, ""), (c.sentence_native, "muted")):
-            if text:
-                lab = QLabel(text)
-                lab.setWordWrap(True)
-                lab.setAlignment(Qt.AlignmentFlag.AlignCenter)
-                if name:
-                    lab.setObjectName(name)
-                self.answer.addWidget(lab)
+        if self.line is not None:
+            self.line.show_native(True)
+        if c.kind == "kanji":
+            self._reveal_kanji(c)
+        elif c.kind == "form":
+            self._reveal_form(c)
+        else:
+            for t in c.targets:  # every word/expression mined from this line
+                w = QLabel(f"<span style='font-family:\"{Fonts.jp}\"; font-size:24px; font-weight:700'>{t['lemma']}</span>"
+                           f"&nbsp;&nbsp;<span style='color:{T.MUTED}; font-size:16px'>{t['reading']}</span>"
+                           f"&nbsp;&nbsp;<span style='font-size:14px'>{t['meaning']}</span>")
+                w.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                w.setWordWrap(True)
+                self.answer.addWidget(w)
         if c.image and Path(c.image).exists():
             pm = QPixmap(c.image)
             if not pm.isNull():
@@ -722,6 +744,53 @@ class ReviewPage(QWidget):
             grades.addWidget(b)
         grades.addStretch()
         self.answer.addLayout(grades)
+
+    def _centered(self, html, name=""):
+        lab = QLabel(html)
+        lab.setWordWrap(True)
+        lab.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        if name:
+            lab.setObjectName(name)
+        self.answer.addWidget(lab)
+        return lab
+
+    def _reveal_kanji(self, c):
+        from ..kanji import shared as kanji_db
+        from .player import StrokeView, chain_strokes
+
+        d = c.data
+        self._centered(f"<span style='font-size:20px; font-weight:700'>{c.meaning}</span>")
+        self._centered(f"<span style='color:{T.FAINT}'>On</span>&nbsp; <span style='font-family:\"{Fonts.jp}\"; font-size:16px'>"
+                       f"{'、'.join(d.get('on', []))}</span>&nbsp;&nbsp;&nbsp;<span style='color:{T.FAINT}'>Kun</span>&nbsp; "
+                       f"<span style='font-family:\"{Fonts.jp}\"; font-size:16px'>{'、'.join(d.get('kun', []))}</span>")
+        if d.get("reading_here"):
+            self._centered(f"in <b>{d.get('seen_in')}</b> it reads <b style='color:{T.ACCENT}'>{d['reading_here']}</b>", "muted")
+        meta = [f"{d.get('strokes')} strokes"] + ([f"grade {d['grade']}"] if d.get("grade") else []) + \
+               ([f"#{d['freq']} most common"] if d.get("freq") else [])
+        self._centered(" · ".join(meta), "faint")
+        k = kanji_db().get(c.lemma) if kanji_db() else None
+        if k and k.paths:
+            sv = StrokeView(k.paths, c.lemma, 150)
+            self.answer.addWidget(sv, 0, Qt.AlignmentFlag.AlignCenter)
+            chain_strokes([sv])
+        words = d.get("words", [])
+        if words:
+            self._centered("<br>".join(f"<span style='font-family:\"{Fonts.jp}\"; font-size:16px; font-weight:600'>{w}</span>"
+                                       f" <span style='color:{T.MUTED}'>{r}</span> {m}" for w, r, m in words[:6]))
+
+    def _reveal_form(self, c):
+        d = c.data
+        self._centered(f"<span style='font-family:\"{Fonts.jp}\"; font-size:24px; font-weight:700'>{c.lemma}</span>"
+                       f"&nbsp;&nbsp;<span style='color:{T.MUTED}'>from</span>&nbsp; <span style='font-family:\"{Fonts.jp}\";"
+                       f" font-size:18px'>{c.reading}</span>&nbsp; {c.meaning}")
+        if d.get("register"):
+            self._centered(" · ".join(d["register"]), "faint")
+        rows = "".join(f"<tr><td style='padding:3px 12px 3px 0; font-family:\"{Fonts.jp}\"; font-size:16px; font-weight:700'>{p}"
+                       f"</td><td style='padding:3px 0'>{g}</td></tr>" for p, g in (d.get("breakdown") or d.get("parts", [])))
+        self._centered(f"<table>{rows}</table>")
+        for note in d.get("notes", []):
+            lab = self._centered(note, "muted")
+            lab.setMaximumWidth(760)
 
     def grade(self, g):
         if self.card and self.revealed:

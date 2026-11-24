@@ -36,6 +36,20 @@ class Card:
     ease: float
     reps: int
     lapses: int
+    kind: str = "sentence"  # sentence | kanji | form
+    extra: str = ""  # JSON: {"targets": [{lemma, reading, meaning}, ...]} / kanji or form details
+
+    @property
+    def data(self) -> dict:
+        try:
+            return json.loads(self.extra) if self.extra else {}
+        except ValueError:
+            return {}
+
+    @property
+    def targets(self) -> list[dict]:
+        """Every word/expression this sentence card tests (one card per line, however many you mined)."""
+        return [{"lemma": self.lemma, "reading": self.reading, "meaning": self.meaning}] + self.data.get("targets", [])
 
 
 class Study:
@@ -54,7 +68,36 @@ class Study:
             CREATE TABLE IF NOT EXISTS gates (video TEXT, scene INTEGER, unlocked REAL, PRIMARY KEY (video, scene));
             CREATE TABLE IF NOT EXISTS reviews (card INTEGER, grade INTEGER, at REAL);
         """)
-        self.db.commit()
+        cols = {r[1] for r in self.db.execute("PRAGMA table_info(cards)")}
+        if "kind" not in cols:
+            self.db.execute("ALTER TABLE cards ADD COLUMN kind TEXT DEFAULT 'sentence'")
+            self.db.execute("ALTER TABLE cards ADD COLUMN extra TEXT DEFAULT ''")
+            self.db.commit()
+            self.merge_duplicate_sentences()
+
+    def merge_duplicate_sentences(self) -> int:
+        """Older versions made one card per word, so a line could appear on several cards: fold them into the
+        line's first card as extra targets. Returns how many cards were merged away."""
+        merged = 0
+        with self._lock:
+            groups = self.db.execute("SELECT sentence, GROUP_CONCAT(id) FROM cards WHERE kind='sentence' "
+                                     "GROUP BY sentence, video HAVING COUNT(*) > 1").fetchall()
+            for _, ids in groups:
+                ids = sorted(int(i) for i in ids.split(","))
+                keep, rest = ids[0], ids[1:]
+                extra = json.loads(self.db.execute("SELECT extra FROM cards WHERE id=?", (keep,)).fetchone()[0] or "{}")
+                targets = extra.setdefault("targets", [])
+                for cid in rest:
+                    lemma, reading, meaning = self.db.execute("SELECT lemma, reading, meaning FROM cards WHERE id=?",
+                                                              (cid,)).fetchone()
+                    if not any(t["lemma"] == lemma for t in targets):
+                        targets.append({"lemma": lemma, "reading": reading, "meaning": meaning})
+                    self.db.execute("UPDATE reviews SET card=? WHERE card=?", (keep, cid))
+                    self.db.execute("DELETE FROM cards WHERE id=?", (cid,))
+                    merged += 1
+                self.db.execute("UPDATE cards SET extra=? WHERE id=?", (json.dumps(extra, ensure_ascii=False), keep))
+            self.db.commit()
+        return merged
 
     def media_dir(self) -> Path:
         p = self.path.parent / "media"
@@ -85,9 +128,25 @@ class Study:
     def add_card(self, lemma, reading, meaning, sentence, sentence_native="", video="", start_ms=0, end_ms=0,
                  audio="", image="", tag="") -> int:
         with self._lock:
-            existing = self.db.execute("SELECT id FROM cards WHERE lemma=? AND sentence=?", (lemma, sentence)).fetchone()
-            if existing:
-                return existing[0]
+            existing = self.db.execute("SELECT id, lemma, extra FROM cards WHERE kind='sentence' AND sentence=? "
+                                       "AND video=?", (sentence, video)).fetchone()
+            if existing:  # same line: this word becomes another target on that card, not a duplicate card
+                cid, first, extra = existing
+                data = json.loads(extra or "{}")
+                targets = data.setdefault("targets", [])
+                if lemma != first and not any(t["lemma"] == lemma for t in targets):
+                    targets.append({"lemma": lemma, "reading": reading, "meaning": meaning})
+                    self.db.execute("UPDATE cards SET extra=?, exported=0 WHERE id=?",
+                                    (json.dumps(data, ensure_ascii=False), cid))
+                    self.db.commit()
+                merged_into = cid
+            else:
+                merged_into = None
+        if merged_into is not None:  # (set_status takes the lock itself)
+            if self.status(lemma) in (NEW,):
+                self.set_status(lemma, LEARNING)
+            return merged_into
+        with self._lock:
             cur = self.db.execute(
                 "INSERT INTO cards (lemma, reading, meaning, sentence, sentence_native, video, start_ms, end_ms, audio, "
                 "image, tag, due, interval, ease, reps, lapses, created) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -98,11 +157,48 @@ class Study:
             self.set_status(lemma, LEARNING)
         return cur.lastrowid
 
+    def add_kanji_card(self, literal: str, reading: str, meaning: str, details: dict) -> int:
+        """A card for one kanji (front: the character; back: meanings, readings, stroke order, your words)."""
+        return self._add_special("kanji", literal, reading, meaning, details)
+
+    def add_form_card(self, surface: str, lemma: str, meaning: str, details: dict, sentence: str = "",
+                      sentence_native: str = "", video: str = "", start_ms: int = 0, end_ms: int = 0,
+                      audio: str = "", tag: str = "") -> int:
+        """A card for a conjugated form / grammar pattern seen in a sentence (食べさせられなかった)."""
+        return self._add_special("form", surface, lemma, meaning, details, sentence, sentence_native, video,
+                                 start_ms, end_ms, audio, tag)
+
+    def _add_special(self, kind, key, reading, meaning, details, sentence="", sentence_native="", video="",
+                     start_ms=0, end_ms=0, audio="", tag="") -> int:
+        with self._lock:
+            existing = self.db.execute("SELECT id FROM cards WHERE kind=? AND lemma=?", (kind, key)).fetchone()
+            if existing:
+                return existing[0]
+            cur = self.db.execute(
+                "INSERT INTO cards (lemma, reading, meaning, sentence, sentence_native, video, start_ms, end_ms, audio, "
+                "image, tag, due, interval, ease, reps, lapses, created, kind, extra) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (key, reading, meaning, sentence, sentence_native, video, start_ms, end_ms, audio, "", tag,
+                 time.time(), 0.0, 2.5, 0, 0, time.time(), kind, json.dumps(details, ensure_ascii=False)))
+            self.db.commit()
+            return cur.lastrowid
+
+    def words_with(self, literal: str, limit: int = 8) -> list[tuple[str, str, str]]:
+        """Words from your own cards that contain this kanji: (word, reading, meaning)."""
+        out = []
+        for c in self.all_cards():
+            if c.kind != "sentence":
+                continue
+            for t in c.targets:
+                if literal in t["lemma"] and all(o[0] != t["lemma"] for o in out):
+                    out.append((t["lemma"], t["reading"], t["meaning"]))
+        return out[:limit]
+
     def _card(self, row) -> Card:
         return Card(*row)
 
     _COLS = ("id, lemma, reading, meaning, sentence, sentence_native, video, start_ms, end_ms, audio, image, tag, "
-             "due, interval, ease, reps, lapses")
+             "due, interval, ease, reps, lapses, COALESCE(kind, 'sentence'), COALESCE(extra, '')")
 
     def due_cards(self, limit: int = 50) -> list[Card]:
         rows = self.db.execute(f"SELECT {self._COLS} FROM cards WHERE due<=? ORDER BY due LIMIT ?",
@@ -142,8 +238,9 @@ class Study:
                             (due, interval, ease, reps, lapses, card.id))
             self.db.execute("INSERT INTO reviews VALUES (?,?,?)", (card.id, grade, time.time()))
             self.db.commit()
-        if interval >= 21:
-            self.set_status(card.lemma, KNOWN)
+        if interval >= 21 and card.kind == "sentence":
+            for t in card.targets:
+                self.set_status(t["lemma"], KNOWN)
 
     def delete_card(self, card_id: int):
         with self._lock:
@@ -168,9 +265,25 @@ class Study:
     # ----------------------------------------------------------------------------- export
 
     def _card_fields(self, c: Card) -> tuple[str, str]:
-        hl = c.sentence.replace(c.lemma, f"<b>{c.lemma}</b>") if c.lemma in c.sentence else c.sentence
+        if c.kind == "kanji":
+            d = c.data
+            front = f"<div style='font-size:72px'>{c.lemma}</div>"
+            back = (f"<b>{c.meaning}</b><br>On: {'、'.join(d.get('on', []))}<br>Kun: {'、'.join(d.get('kun', []))}<br>"
+                    + "<br>".join(f"{w} 【{r}】 {m}" for w, r, m in d.get("words", [])))
+            return front, back
+        if c.kind == "form":
+            d = c.data
+            front = (c.sentence.replace(c.lemma, f"<b>{c.lemma}</b>", 1) if c.lemma in c.sentence else c.lemma) + \
+                (f" [sound:{Path(c.audio).name}]" if c.audio else "")
+            back = f"<b>{c.lemma}</b> ← {c.reading}<br>" + "<br>".join(f"{p}: {e}" for p, e in d.get("parts", [])) + \
+                f"<br><br>{c.sentence_native}"
+            return front, back
+        hl = c.sentence
+        for t in c.targets:
+            hl = hl.replace(t["lemma"], f"<b>{t['lemma']}</b>", 1) if t["lemma"] in hl else hl
         front = hl + (f" [sound:{Path(c.audio).name}]" if c.audio else "")
-        back = (f"<b>{c.lemma}</b> 【{c.reading}】<br>{c.meaning}<br><br>{c.sentence_native}"
+        back = ("<br>".join(f"<b>{t['lemma']}</b> 【{t['reading']}】 {t['meaning']}" for t in c.targets)
+                + f"<br><br>{c.sentence_native}"
                 + (f'<br><img src="{Path(c.image).name}">' if c.image else "")
                 + (f"<br><small>{'machine translated' if c.tag == 'mt' else 'speech recognition'}</small>"
                    if c.tag else ""))
