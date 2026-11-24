@@ -245,3 +245,72 @@ def path_points(d: str, steps: int = 12) -> list[tuple[float, float]]:
         else:
             i += 1
     return pts
+
+
+# ------------------------------------------------------------------ kanji readings inside a word
+
+_DAKUTEN = dict(zip("かきくけこさしすせそたちつてとはひふへほ", "がぎぐげござじずぜぞだぢづでどばびぶべぼ"))
+_HANDAKU = dict(zip("はひふへほ", "ぱぴぷぺぽ"))
+_GEMINATE_ENDS = "つくちき"
+
+
+def _hira(s: str) -> str:
+    return "".join(chr(ord(c) - 0x60) if "ァ" <= c <= "ヶ" else c for c in s)
+
+
+def _candidates(k: Kanji) -> list[tuple[str, str]]:
+    """(reading, 'on'|'kun') with the sound changes compounds cause: rendaku (ひと -> びと) and gemination
+    (がく -> がっ)."""
+    base = [(_hira(r), "on") for r in k.on] + [(r.split(".")[0], "kun") for r in k.kun]
+    out = []
+    for r, kind in base:
+        r = r.strip("-").replace("-", "")
+        if not r:
+            continue
+        forms = {r}
+        if r[0] in _DAKUTEN:
+            forms.add(_DAKUTEN[r[0]] + r[1:])
+        if r[0] in _HANDAKU:
+            forms.add(_HANDAKU[r[0]] + r[1:])
+        if len(r) > 1 and r[-1] in _GEMINATE_ENDS:
+            forms |= {f[:-1] + "っ" for f in list(forms)} | {f[:-1] for f in list(forms)}  # がっ; 日本: にち -> に
+        out += [(f, kind) for f in forms]
+    return out
+
+
+def split_reading(text: str, reading: str, db: "KanjiDB | None" = None) -> list[tuple[str, str, str]] | None:
+    """Each kanji of a kanji run with its share of the reading: 日本語/にほんご -> [(日, に, kun?), ...].
+    Returns [(char, reading, 'on'|'kun'|'')] or None when the reading can't be split with confidence
+    (jukujikun like 今日 (きょう) is read as a whole)."""
+    db = db or shared()
+    reading = _hira(reading)
+    if db is None or not text or not reading:
+        return None
+    chars = list(text)
+    cands = []
+    for i, ch in enumerate(chars):
+        if ch == "々" and i:  # repeat mark: same reading as the previous kanji (with rendaku)
+            cands.append(None)
+            continue
+        k = db.get(ch)
+        if k is None:
+            return None
+        cands.append(_candidates(k))
+
+    def go(i: int, pos: int, prev: list[tuple[str, str]]):
+        if i == len(chars):
+            return [] if pos == len(reading) else None
+        options = cands[i]
+        if options is None:  # 々
+            options = [(r, kind) for r, kind in _candidates(Kanji(chars[i - 1], [], [], [], 0, None, None, None, []))] or []
+            prev_r, prev_kind = prev[-1] if prev else ("", "")
+            variants = {prev_r} | ({_DAKUTEN[prev_r[0]] + prev_r[1:]} if prev_r and prev_r[0] in _DAKUTEN else set())
+            options = [(v, prev_kind) for v in variants]
+        for r, kind in sorted(options, key=lambda o: -len(o[0])):  # longest first
+            if reading.startswith(r, pos):
+                rest = go(i + 1, pos + len(r), prev + [(r, kind)])
+                if rest is not None:
+                    return [(chars[i], r, kind)] + rest
+        return None
+
+    return go(0, 0, [])

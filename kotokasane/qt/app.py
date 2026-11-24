@@ -21,7 +21,7 @@ from .. import handoff, pipeline, subs
 from ..config import VERSION, Settings, cache_dir, data_dir, handoff_dir
 from ..study import Study
 from . import theme as T
-from .player import PlayerPage
+from .player import PlayerPage, StudyLine, pos_legend
 from .processing import ProcessingView
 from .theme import Fonts, font
 
@@ -74,6 +74,7 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(central)
 
         rail = QFrame()
+        self.rail = rail
         rail.setObjectName("rail")
         rail.setFixedWidth(84)
         rl = QVBoxLayout(rail)
@@ -120,6 +121,8 @@ class MainWindow(QMainWindow):
 
         QShortcut(QKeySequence("Ctrl+O"), self, activated=lambda: self.open_video())
         QShortcut(QKeySequence("F11"), self, activated=self.toggle_fullscreen)
+        QShortcut(QKeySequence("Ctrl+P"), self, activated=self.toggle_pip)
+        self.pip = False
         self._start_server()
         if video:
             QTimer.singleShot(300, lambda: self.open_video(video, start_ms))
@@ -178,6 +181,40 @@ class MainWindow(QMainWindow):
     def lift(self):
         self.raise_()
         self.activateWindow()
+
+    def toggle_pip(self):
+        """Picture-in-picture: shrink to a corner, keep only video + subtitles, and stay above other windows.
+        The window itself is reused (VLC draws into its video area; a new window would mean a new surface)."""
+        self.pip = not self.pip
+        if self.pip:
+            if self.isFullScreen():
+                self.showNormal()
+            self._pre_pip = (self.saveGeometry(), self.isMaximized())
+            self.go(0)
+            self.rail.hide()
+            self.status_lbl.hide()
+            self.player.set_pip(True)
+            self.setMinimumSize(320, 220)
+            if self.isMaximized():
+                self.showNormal()
+            screen = self.screen().availableGeometry()
+            w, h = int(self.settings.get("pip_w", 600)), int(self.settings.get("pip_h", 470))
+            self.resize(w, h)
+            self.move(screen.right() - w - 24, screen.bottom() - h - 48)
+            _topmost(self, True)
+            self.status("Picture-in-picture: Ctrl+P to go back")
+        else:
+            self.settings["pip_w"], self.settings["pip_h"] = self.width(), self.height()
+            _topmost(self, False)
+            self.player.set_pip(False)
+            self.rail.show()
+            self.status_lbl.show()
+            self.setMinimumSize(1100, 700)
+            geo, maxed = getattr(self, "_pre_pip", (None, False))
+            if geo is not None:
+                self.restoreGeometry(geo)
+            if maxed:
+                self.showMaximized()
 
     def toggle_fullscreen(self):
         self.showNormal() if self.isFullScreen() else self.showFullScreen()
@@ -605,13 +642,12 @@ class ReviewPage(QWidget):
         self.card = self.cards.pop(0)
         self.revealed = False
         c = self.card
-        html = c.sentence.replace(c.lemma, f"<span style='color:{T.ACCENT}; text-decoration:underline'>{c.lemma}</span>", 1)
-        s = QLabel(html)
-        s.setWordWrap(True)
-        s.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        s.setStyleSheet(f"font-family:'{Fonts.jp}'; font-size:30px; font-weight:600")
+        # the sentence as in the player: furigana, parts of speech coloured, hover a word for its card
+        self.line = StudyLine(self.win.settings, self.win.study, highlight={c.lemma: T.ACCENT})
+        self.line.set_line(c.sentence, c.sentence_native)
         self.area_lay.addStretch()
-        self.area_lay.addWidget(s)
+        self.area_lay.addWidget(self.line)
+        self.area_lay.addWidget(pos_legend())
         if c.tag:
             t = QLabel("machine translated" if c.tag == "mt" else "from speech recognition")
             t.setObjectName("faint")
@@ -639,6 +675,7 @@ class ReviewPage(QWidget):
             return
         self.revealed = True
         c = self.card
+        self.line.show_native(True)
         w = QLabel(f"<span style='font-family:\"{Fonts.jp}\"; font-size:24px; font-weight:700'>{c.lemma}</span>"
                    f"&nbsp;&nbsp;<span style='color:{T.MUTED}; font-size:16px'>{c.reading}</span>")
         w.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -859,6 +896,23 @@ class SettingsPage(QWidget):
         from ..install import install_vlc
 
         QMessageBox.information(self, "VLC extension", install_vlc())
+
+
+def _topmost(win, on: bool):
+    """Keep `win` above all other programs' windows (Windows), without re-creating it the way changing Qt's
+    WindowStaysOnTopHint would (that would take VLC's video surface with it)."""
+    if sys.platform != "win32":
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND] + [ctypes.c_int] * 4 + [ctypes.c_uint]
+    user32.SetWindowPos.restype = wintypes.BOOL
+    HWND_TOPMOST, HWND_NOTOPMOST = -1, -2
+    SWP_NOSIZE, SWP_NOMOVE, SWP_NOACTIVATE = 0x0001, 0x0002, 0x0010
+    user32.SetWindowPos(wintypes.HWND(int(win.winId())), wintypes.HWND(HWND_TOPMOST if on else HWND_NOTOPMOST),
+                        0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE)
 
 
 def _crash_log():

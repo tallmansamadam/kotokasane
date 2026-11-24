@@ -31,6 +31,26 @@ from .theme import Fonts, font, icon_button, shadow
 
 STATUS_COLORS = {NEW: T.TEAL, LEARNING: T.AMBER}
 
+# "Parts" mode: every piece of a word coloured by what it does in the sentence
+POS_COLORS = {"noun": "#5ec8f2", "proper": "#8fd0ff", "pronoun": "#7fb3ff", "verb": "#ff8a65", "i-adj": "#ffc95c",
+              "na-adj": "#f5e27a", "adverb": "#c39bff", "particle": "#9aa3b5", "ending": "#ff7eb6",
+              "adnominal": "#7ee0b0", "conjunction": "#b0e57c", "interjection": "#ffd3a1", "prefix": "#a6e3e9",
+              "other": "#e6e8ee"}
+POS_LEGEND = [("noun", "noun"), ("verb", "verb"), ("i-adj", "い-adjective"), ("na-adj", "な-adjective"),
+              ("adverb", "adverb"), ("particle", "particle"), ("ending", "conjugation / auxiliary"),
+              ("pronoun", "pronoun"), ("proper", "name")]
+
+
+def pos_kind(t, head: bool = True) -> str:
+    """Which POS_COLORS slot a token belongs to (`head`: first token of its word)."""
+    pos, pos2 = t.pos, t.pos2
+    if not head and pos in ("助動詞", "動詞", "形容詞", "助詞"):
+        return "ending"  # させ, られ, なかっ, た, て attached to a verb
+    return {"動詞": "verb", "形容詞": "i-adj", "副詞": "adverb", "助詞": "particle", "助動詞": "ending",
+            "連体詞": "adnominal", "接続詞": "conjunction", "感動詞": "interjection", "接頭詞": "prefix",
+            "記号": "other"}.get(pos) or ("na-adj" if pos2 == "形容動詞語幹" else "pronoun" if pos2 == "代名詞"
+                                         else "proper" if pos2 == "固有名詞" else "noun" if pos == "名詞" else "other")
+
 
 def fmt_ms(ms: int) -> str:
     s = max(0, int(ms)) // 1000
@@ -139,11 +159,22 @@ class SubtitleView(QWidget):
 
     # ---------------------------------------------------------------- layout helpers
 
+    def _pieces(self, w) -> list[tuple[str, str | None, str | None]]:
+        """(text, ruby, colour override) pieces of a word: per token in Parts mode (stem / endings coloured
+        separately), else per kanji run."""
+        furi = self.player.opt("furigana")
+        if self.player.opt("pos_colors") and w.tokens:
+            out = []
+            for k, t in enumerate(w.tokens):
+                color = POS_COLORS[pos_kind(t, k == 0)]
+                for piece, ruby in (nlp.furigana(t.surface, t.reading) if furi else [(t.surface, None)]):
+                    out.append((piece, ruby, color))
+            return out
+        return [(piece, ruby, None) for piece, ruby in (nlp.furigana(w.text, w.reading) if furi else [(w.text, None)])]
+
     def _word_w(self, w, fs) -> float:
         mj, mr = QFontMetricsF(fs["jp"]), QFontMetricsF(fs["ruby"])
-        if not self.player.opt("furigana"):
-            return mj.horizontalAdvance(w.text)
-        return sum(max(mj.horizontalAdvance(p), mr.horizontalAdvance(r) if r else 0) for p, r in nlp.furigana(w.text, w.reading))
+        return sum(max(mj.horizontalAdvance(p), mr.horizontalAdvance(r) if r else 0) for p, r, _ in self._pieces(w))
 
     def _rows(self, fs, width):
         rows = []
@@ -178,7 +209,7 @@ class SubtitleView(QWidget):
         native = " ".join(c.text.replace("\n", " ") for c in self.nl)
         word_colors, en_spans = {}, []
         words = [w for cue in self.tl for line in cue.text.split("\n") for w in pl.analyze(line)]
-        if pl.opt("match") and native and words:
+        if pl.opt("match") and native and words and not pl.opt("pos_colors"):
             for pr in align.align(words, native, dictmod.shared(), reserved=gate_colors):
                 word_colors[id(words[pr.jp_index])] = pr.color
                 en_spans += [(a, b, pr.color) for a, b in pr.en_spans]
@@ -270,13 +301,13 @@ class SubtitleView(QWidget):
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(QColor(255, 255, 255, 26))
             p.drawRoundedRect(QRectF(x0 - 3, y, total + 6, ruby_h + line_h + 2), 6, 6)
-        fg = QColor(color) if color else QColor("#f4f5f8")
-        pieces = nlp.furigana(w.text, w.reading) if self.player.opt("furigana") else [(w.text, None)]
-        for piece, ruby in pieces:
+        for piece, ruby, part_color in self._pieces(w):
+            pc = part_color or color
+            fg = QColor(pc) if pc else QColor("#f4f5f8")
             pw = max(mj.horizontalAdvance(piece), mr.horizontalAdvance(ruby) if ruby else 0)
             if ruby:
                 p.setFont(fs["ruby"])
-                p.setPen(QColor(color) if color else QColor("#c7cbd6"))
+                p.setPen(QColor(pc) if pc else QColor("#c7cbd6"))
                 p.drawText(QRectF(x, y, pw, ruby_h), Qt.AlignmentFlag.AlignCenter, ruby)
             p.setFont(fs["jp"])
             # soft outline for legibility, then the glyphs
@@ -293,7 +324,9 @@ class SubtitleView(QWidget):
             x += pw
         if w.is_content:
             base = y + ruby_h + line_h - 1
-            if color:
+            if self.player.opt("pos_colors") and not strong:
+                pass  # the colours already say it; keep the line clean
+            elif color:
                 p.setPen(QPen(QColor(color), 3 if strong else 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
                 p.drawLine(QPointF(x0 + 1, base), QPointF(x - 1, base))
             elif status in STATUS_COLORS:
@@ -513,6 +546,105 @@ def word_head(w: nlp.Word, e0, whole: bool, px: int) -> list[QLabel]:
     return out
 
 
+class SpeakLabel(QLabel):
+    """A label that says `speech` aloud when the pointer rests on it (the pronunciation of a part)."""
+
+    def __init__(self, text: str, speech: str):
+        super().__init__(text)
+        self.speech = speech
+        self.setCursor(Qt.CursorShape.WhatsThisCursor)
+        if speech:
+            self.setToolTip(f"🔊 {speech}")
+
+    def enterEvent(self, e):
+        if self.speech:
+            from .. import tts
+
+            tts.speaker().say(self.speech)
+        super().enterEvent(e)
+
+
+class StudyLine(QWidget):
+    """One Japanese sentence (+ English) drawn like the player's subtitles - furigana, Parts colours, hover
+    cards with readings and pronunciation - for use outside the player (Review, Read & Listen)."""
+
+    def __init__(self, settings, study, highlight: dict[str, str] | None = None, **opts):
+        super().__init__()
+        self.settings, self.study = settings, study
+        self.statuses = study.statuses() if study else {}
+        self.opts = {"furigana": True, "match": False, "pos_colors": True, "native_mode": "hide", **opts}
+        self.highlight = highlight or {}
+        self.card = None
+        self._words: dict[str, list] = {}
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        self.view = SubtitleView(self)
+        lay.addWidget(self.view)
+        self.view.hovered.connect(self._hover)
+
+    # the bits of PlayerPage that SubtitleView and WordCard use
+    def opt(self, key):
+        return self.opts.get(key, self.settings.get(key))
+
+    def analyze(self, text):
+        if text not in self._words:
+            self._words[text] = nlp.words(text, dictmod.shared())
+        return self._words[text]
+
+    def vocab_colors(self):
+        return self.highlight
+
+    def text_size(self, step):
+        pass
+
+    def set_line(self, jp: str, en: str = ""):
+        self.view.show_lines([Cue(0, 1, jp)], [Cue(0, 1, en)] if en else [])
+
+    def show_native(self, on: bool):
+        self.opts["native_mode"] = "show" if on else "hide"
+        self.view.update()
+
+    def _hover(self, w, cue, rect):
+        if _alive(self.card):
+            self.card.close_card()
+        self.card = WordCard(self, w, cue, rect)
+        self.card.show()
+        if self.opt("speak_on_hover"):
+            from .. import tts
+
+            tts.speaker().say(w.reading or w.text)
+
+
+def pos_legend() -> QWidget:
+    """A row of coloured labels explaining the Parts colours."""
+    box = QWidget()
+    row = QHBoxLayout(box)
+    row.setContentsMargins(0, 0, 0, 0)
+    row.setSpacing(12)
+    row.addStretch()
+    for key, label in POS_LEGEND:
+        lab = QLabel(f"<span style='color:{POS_COLORS[key]}'>■</span> <span style='color:{T.MUTED}'>{label}</span>")
+        lab.setStyleSheet("font-size:11px")
+        row.addWidget(lab)
+    row.addStretch()
+    return box
+
+
+def kanji_in_word(w: nlp.Word) -> dict[str, tuple[str, str]]:
+    """Each kanji of the word -> (its reading in this word, 'on'/'kun'), where that can be told."""
+    out: dict[str, tuple[str, str]] = {}
+    for piece, ruby in nlp.furigana(w.text, w.reading):
+        if not ruby or not nlp.KANJI.search(piece):
+            continue
+        split = kanjimod.split_reading(piece, ruby)
+        if split:
+            for ch, r, kind in split:
+                out.setdefault(ch, (r, kind))
+        elif len(piece) == 1:
+            out.setdefault(piece, (ruby, ""))
+    return out
+
+
 def breakdown_grid(w: nlp.Word, d) -> QGridLayout | None:
     """The highlighted word split into its pieces (食べ + させ + られ + た), each explained; None if it's one piece."""
     parts = grammar.breakdown(w, d)
@@ -521,8 +653,10 @@ def breakdown_grid(w: nlp.Word, d) -> QGridLayout | None:
     grid = QGridLayout()
     grid.setHorizontalSpacing(12)
     grid.setVerticalSpacing(2)
-    for r, (piece, desc) in enumerate(parts):
-        a = QLabel(piece)
+    readings = [t.reading for t in w.tokens] if len(w.tokens) == len(parts) else [""] * len(parts)
+    for r, ((piece, desc), rd) in enumerate(zip(parts, readings)):
+        a = SpeakLabel(piece + (f"<br><span style='font-size:10px; color:{T.FAINT}'>{rd}</span>"
+                                if rd and rd != nlp.kata_to_hira(piece) else ""), rd or piece)
         a.setFont(font(Fonts.jp, 15, QFont.Weight.Bold))
         b = QLabel(desc)
         b.setWordWrap(True)
@@ -569,6 +703,10 @@ class WordCard(QWidget):
             lay.addWidget(self._section("Kanji"))
             kdb = kanjimod.shared()
             stroke_views = []
+            here = kanji_in_word(w)
+            if len(here) > 1:  # compound: how the word's reading splits over its kanji
+                parts = "  ·  ".join(f"<b style='font-size:18px'>{ch}</b> {here[ch][0]}" for ch in chars if ch in here)
+                lay.addWidget(SpeakLabel(f"<span style='font-family:\"{Fonts.jp}\"'>{parts}</span>", w.reading))
             for ch in chars:
                 k = kdb.get(ch) if kdb else None
                 row = QHBoxLayout()
@@ -585,6 +723,13 @@ class WordCard(QWidget):
                     m.setWordWrap(True)
                     m.setStyleSheet("font-weight:600")
                     info.addWidget(m)
+                    if ch in here:  # its pronunciation in this word; hover to hear it
+                        r, kind = here[ch]
+                        info.addWidget(SpeakLabel(
+                            f"<span style='color:{T.ACCENT}'>here</span>&nbsp;&nbsp;<span style='font-family:\"{Fonts.jp}\";"
+                            f" font-size:15px; font-weight:700'>{r}</span>"
+                            + (f"&nbsp;&nbsp;<span style='color:{T.FAINT}'>{'on (Chinese-derived)' if kind == 'on' else 'kun (native)'}</span>"
+                               if kind else ""), r))
                     if k.on:
                         info.addWidget(self._reading("On", "、".join(k.on[:4])))
                     if k.kun:
@@ -941,7 +1086,7 @@ class PlayerPage(QWidget):
 
     # ------------------------------------------------------------------------ options
 
-    DEFAULTS = {"furigana": True, "match": True, "speak_on_hover": True, "pause_on_hover": True,
+    DEFAULTS = {"furigana": True, "match": True, "pos_colors": False, "speak_on_hover": True, "pause_on_hover": True,
                 "grammar_panel": False, "scene_gate": True, "auto_pause": False, "native_mode": "show"}
 
     def opt(self, key):
@@ -1080,6 +1225,14 @@ class PlayerPage(QWidget):
         fs = icon_button("fullscreen", "Full screen (F11)", 15)
         fs.clicked.connect(self.app.toggle_fullscreen)
         row.addWidget(fs)
+        pip = QToolButton()
+        pip.setText("PiP")
+        pip.setToolTip("Picture-in-picture: a small player that stays on top of other windows (Ctrl+P)")
+        pip.setProperty("class", "chip")
+        pip.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        pip.setCursor(Qt.CursorShape.PointingHandCursor)
+        pip.clicked.connect(lambda: self.app.toggle_pip())
+        row.addWidget(pip)
         cl.addLayout(row)
 
         chips = QHBoxLayout()
@@ -1087,6 +1240,8 @@ class PlayerPage(QWidget):
         self.chips = {}
         for key, label, tip in (("furigana", "Furigana", "Readings over kanji (F)"),
                                 ("match", "Colour match", "Same colour for a Japanese word and its English (M)"),
+                                ("pos_colors", "Parts", "Colour every word and ending by part of speech (P): "
+                                 + ", ".join(f"{label}" for _, label in POS_LEGEND)),
                                 ("speak_on_hover", "Speak", "Pronounce a word when you hover it (K)"),
                                 ("pause_on_hover", "Hover pause", "Pause while the mouse is on a Japanese word (or its card)"),
                                 ("auto_pause", "Auto-pause", "Pause after every line (Q)"),
@@ -1115,6 +1270,31 @@ class PlayerPage(QWidget):
         chips.addWidget(self.native_mode)
         cl.addLayout(chips)
         left.addWidget(controls)
+        self.controls = controls
+        # picture-in-picture: a slim bar instead of the full controls (see MainWindow.toggle_pip)
+        self.pip_bar = QFrame()
+        self.pip_bar.setObjectName("pipbar")
+        pb = QHBoxLayout(self.pip_bar)
+        pb.setContentsMargins(8, 4, 8, 4)
+        pb.setSpacing(4)
+        for name, tip, fn in (("prev", "Previous line (A)", self.prev_line), ("play", "Play / pause (Space)", self.toggle_play),
+                              ("replay", "Replay line (S)", self.replay_line), ("next", "Next line (D)", self.next_line)):
+            b = icon_button(name, tip, 15)
+            b.clicked.connect(fn)
+            pb.addWidget(b)
+        self.pip_time = QLabel("")
+        self.pip_time.setObjectName("faint")
+        pb.addWidget(self.pip_time)
+        pb.addStretch()
+        back = QToolButton()
+        back.setText("⤢  Exit PiP")
+        back.setToolTip("Back to the full window (Ctrl+P)")
+        back.setProperty("class", "chip")
+        back.setCursor(Qt.CursorShape.PointingHandCursor)
+        back.clicked.connect(lambda: self.app.toggle_pip())
+        pb.addWidget(back)
+        self.pip_bar.hide()
+        left.addWidget(self.pip_bar)
 
         side = QFrame()
         side.setObjectName("sidebar")
@@ -1152,11 +1332,12 @@ class PlayerPage(QWidget):
                                               if (i == 1) != bool(self.opt("grammar_panel")) else None)
         sl.addWidget(self.side_tabs, 1)
         root.addWidget(side)
+        self.side = side
 
         for keys, fn in (("Space", self.toggle_play), ("A", self.prev_line), ("Left", self.prev_line),
                          ("D", self.next_line), ("Right", self.next_line), ("S", self.replay_line),
                          ("Down", self.replay_line), ("E", self._toggle_reveal), ("V", self.toggle_mute), ("B", self.cycle_audio),
-                         ("F", lambda: self._flip("furigana")), ("M", lambda: self._flip("match")),
+                         ("F", lambda: self._flip("furigana")), ("M", lambda: self._flip("match")), ("P", lambda: self._flip("pos_colors")),
                          ("K", lambda: self._flip("speak_on_hover")), ("Q", lambda: self._flip("auto_pause")),
                          ("G", lambda: self._flip("scene_gate")), ("N", lambda: self._flip("grammar_panel")),
                          ("[", lambda: self.nudge("tl", -100)), ("]", lambda: self.nudge("tl", 100)),
@@ -1165,6 +1346,18 @@ class PlayerPage(QWidget):
                          ("Ctrl+-", lambda: self.text_size(-1)), ("Ctrl+=", lambda: self.text_size(1)),
                          ("Ctrl++", lambda: self.text_size(1)), ("Ctrl+0", lambda: self.text_size(0))):
             QShortcut(QKeySequence(keys), self, activated=fn, context=Qt.ShortcutContext.WidgetWithChildrenShortcut)
+
+    def set_pip(self, on: bool):
+        """Only the video, the subtitles and a slim bar while floating; everything back afterwards."""
+        self.pip = on
+        for w in (self.controls, self.side, self.legend):
+            w.setVisible(not on)
+        self.pip_bar.setVisible(on)
+        if on:
+            self._pre_pip_size = self.subs.size
+            self.subs.set_size(0.62)
+        else:
+            self.subs.set_size(getattr(self, "_pre_pip_size", self.subs.size))
 
     def text_size(self, step: int):
         """Step the subtitle size up/down (0 resets to 100 %)."""
@@ -1532,6 +1725,8 @@ class PlayerPage(QWidget):
             self.seek.setValue(int(t / self.duration * 1000))
             self.seek.blockSignals(False)
         self.time_lbl.setText(fmt_ms(t))
+        if self.pip_bar.isVisible():
+            self.pip_time.setText(f"{fmt_ms(t)} / {fmt_ms(self.duration)}")
         if playing and self._gate_needed(t):
             return
         if playing and self.opt("auto_pause"):
