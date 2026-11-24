@@ -500,10 +500,10 @@ _SDH = re.compile(r"^[（(][^）)]{1,12}[）)]\s*|（[^）]{1,24}）|[［\[][^�
 def strip_sdh(text: str) -> str:
     """Remove speaker labels like （ヴァッシュ） and sound descriptions like ［銃声］."""
     lines = [_SDH.sub("", ln).strip() for ln in text.split("\n")]
-    return "\n".join(ln for ln in lines if ln and ln not in ("♪", "～", "～♪"))
+    return "\n".join(ln for ln in lines if ln and ln not in ("♪", "～", "～♪", "♬", "♬～", "～♬"))
 
 
-_FILLER_STRIP = re.compile(r"[\s、。！？!?…‥・ー〜～~♪っッぁぃぅぇぉゃゅょァィゥェォャュョ.,\-]+")
+_FILLER_STRIP = re.compile(r"[\s、。！？!?…‥・ー〜～~♪♬♫っッぁぃぅぇぉゃゅょァィゥェォャュョ.,\-]+")
 
 
 def is_filler(text: str) -> bool:

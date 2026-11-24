@@ -80,3 +80,25 @@ def test_highlighted_word_gets_its_own_entry():
     assert entry("全部なっちゃった", "なっちゃった") == ("成る", False)  # not 生る "to bear fruit"
     assert entry("いただきます", "いただきます") == ("頂きます", True)
     assert entry("お前とは付き合えねえ", "付き合えねえ") == ("付き合う", False)
+
+
+def test_colour_matching_covers_pronouns_loanwords_and_grammar():
+    import pytest
+
+    from kotokasane import align
+    from kotokasane import dictionary as dm
+
+    if not dm.installed():
+        pytest.skip("dictionary not installed")
+    d = dm.shared()
+
+    def pairs(jp, en):
+        words = nlp.words(jp, d)
+        return {words[p.jp_index].text: en[p.en_spans[0][0]:p.en_spans[0][1]] for p in align.align(words, en, d)}
+
+    got = pairs("俺の血はタダじゃねえ", "My blood ain't free, though.")
+    assert got.get("俺") == "My" and got.get("血") == "blood"
+    got = pairs("やっぱ デビルハンターが 一番 もうかるな", "Being a devil hunter pays the best after all.")
+    assert got.get("デビルハンター") == "devil hunter"  # by sound, without the article
+    got = pairs("闇市で こいつの死体を売りゃ", "This one's corpse will fetch a hefty sum on the black market.")
+    assert got.get("闇市") == "black market" and got.get("死体") == "corpse"
