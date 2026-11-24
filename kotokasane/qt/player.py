@@ -1915,6 +1915,7 @@ class PlayerPage(QWidget):
         def work():
             media.extract_clip(video, start, end, audio, self.audio_stream)
             media.extract_frame(video, (start + end) // 2, image)
+            self._voice_only(audio)
 
         threading.Thread(target=work, daemon=True).start()
         if not quiet:
@@ -1951,14 +1952,26 @@ class PlayerPage(QWidget):
         start, end = cue.start + self.offsets["tl"], cue.end + self.offsets["tl"]
         audio = self.study.media_dir() / f"ds_{video_key(self.video)}_{start}.mp3"
         if not audio.exists():
-            threading.Thread(target=lambda: media.extract_clip(self.video, start, end, audio, self.audio_stream),
-                             daemon=True).start()
+            threading.Thread(target=lambda: (media.extract_clip(self.video, start, end, audio, self.audio_stream),
+                                             self._voice_only(audio)), daemon=True).start()
         info = {"parts": [(p, g) for p, g, _ in details], "notes": [n for _, _, n in details if n],
                 "breakdown": grammar.breakdown(w, d), "register": [b[0] for b in grammar.register(w, entries)]}
         cid = self.study.add_form_card(w.text, w.lemma, meaning, info, cue.text.replace("\n", " "), self.native_for(cue),
                                        self.video, start, end, str(audio), "mt" if cue.mt else "")
         self.app.status(f"Form card: {w.text}")
         return f"Form card #{cid}: {w.text}"
+
+    def _voice_only(self, audio):
+        """Strip music and sound effects from a card's clip (worker thread)."""
+        if not self.settings.get("voice_only_cards", True):
+            return
+        from .. import voice
+
+        try:
+            if voice.available():
+                voice.isolate(audio)
+        except Exception as e:  # keep the original mix
+            self.app.status(f"Voice-only audio failed: {e}")
 
     def native_for(self, cue: Cue) -> str:
         best, best_ov = "", 0

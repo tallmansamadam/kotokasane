@@ -77,7 +77,8 @@ DEFAULTS = {
     "include_signs": False,
     "include_songs": True,
     "strip_sdh": False,
-    "hide_sound_captions": True,  # （足音）, ♪～, ハァ ハァ…, speaker labels: show text only when someone speaks
+    "hide_sound_captions": True,
+    "voice_only_cards": True,  # strip music/sound effects from card audio (Demucs)  # （足音）, ♪～, ハァ ハァ…, speaker labels: show text only when someone speaks
     "ja_font": "Yu Gothic UI",
     "en_font": "Segoe UI",
     "ja_size": 64,

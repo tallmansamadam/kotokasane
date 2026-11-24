@@ -609,7 +609,8 @@ class ReviewPage(QWidget):
         start.setProperty("class", "primary")
         start.clicked.connect(self.start)
         top.addWidget(start)
-        for label, fn in (("Export TSV…", self.export_tsv), ("Send to Anki", self.export_anki)):
+        for label, fn in (("Voice-only audio", self.clean_audio), ("Export TSV…", self.export_tsv),
+                          ("Send to Anki", self.export_anki)):
             b = QPushButton(label)
             b.clicked.connect(fn)
             top.addWidget(b)
@@ -812,6 +813,27 @@ class ReviewPage(QWidget):
         except Exception:
             pass
 
+    def clean_audio(self):
+        """Strip music/effects from the audio of cards made before voice-only audio existed."""
+        from .. import voice
+
+        if not voice.available():
+            QMessageBox.information(self, "Voice-only audio", "Demucs isn't installed (pip install demucs).")
+            return
+        clips = sorted({c.audio for c in self.win.study.all_cards() if c.audio and Path(c.audio).exists()})
+
+        def work():
+            done = 0
+            for i, a in enumerate(clips, 1):
+                self.win.status(f"Voice-only card audio… {i}/{len(clips)}")
+                try:
+                    done += bool(voice.isolate(a))
+                except Exception:
+                    pass
+            self.win.status(f"Voice-only card audio: {done} clip(s) done (originals kept as .mix files)")
+
+        threading.Thread(target=work, daemon=True).start()
+
     def export_anki(self):
         try:
             n = self.win.study.export_ankiconnect(self.win.settings["anki_deck"])
@@ -851,6 +873,7 @@ class SettingsPage(QWidget):
              ("Hide sound captions (（足音）, ♪～, panting, speaker labels) so text appears only with speech",
               "hide_sound_captions"),
              ("Strip speaker labels / sound notes in exported files", "strip_sdh"),
+             ("Voice-only card audio (removes music and sound effects; needs Demucs)", "voice_only_cards"),
              ("Also write .ja.srt / .en.srt next to the video", "write_singles"),
              ("GPU video decoding (can freeze the picture on some files; restart the app after changing)", "hw_decoding")]
 
