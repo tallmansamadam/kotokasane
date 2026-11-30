@@ -232,7 +232,9 @@ def test_ass_furigana_layout_and_reread(tmp_path):
     en = Track([Cue(1000, 2500, "I study Japanese")], "en")
     text = dual.write_ass(ja, en, s)
     ruby = [l for l in text.splitlines() if ",TL-Ruby," in l]
-    assert any(l.endswith("にほんご") for l in ruby) and any(l.endswith("べんきょう") for l in ruby)
+    # ruby per kanji when the reading splits cleanly (日 に · 本 ほん · 語 ご; 勉 べん · 強 きょう)
+    ends = {l.rsplit("}", 1)[-1].rsplit(",", 1)[-1] for l in ruby}
+    assert {"に", "ほん", "ご", "べん", "きょう"} <= ends or any(l.endswith("にほんご") for l in ruby)
     rows = [l for l in text.splitlines() if ",TL,ds-row," in l]
     assert len(rows) >= 3 and all("\\pos(" in l for l in rows)  # the long line wrapped onto 2+ rows
     back = [c for c in subs.parse(text) if subs.detect_lang(c.text) == "ja"]

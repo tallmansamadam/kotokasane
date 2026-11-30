@@ -49,7 +49,25 @@ def test_furigana_only_over_kanji():
     assert nlp.furigana("食べる", "たべる") == [("食", "た"), ("べる", None)]
     assert nlp.furigana("取り扱い", "とりあつかい") == [("取", "と"), ("り", None), ("扱", "あつか"), ("い", None)]
     assert nlp.furigana("ひらがな", "ひらがな") == [("ひらがな", None)]
-    assert nlp.furigana("日本語", "ニホンゴ") == [("日本語", "にほんご")]
+    from kotokasane import kanji
+
+    if kanji.installed():  # each kanji gets its share of the compound's reading, sound changes included
+        assert nlp.furigana("日本語", "ニホンゴ") == [("日", "に"), ("本", "ほん"), ("語", "ご")]
+        assert nlp.furigana("一匹", "いっぴき") == [("一", "いっ"), ("匹", "ぴき")]
+        assert nlp.furigana("今日", "きょう") == [("今日", "きょう")]  # read as a whole
+    else:
+        assert nlp.furigana("日本語", "ニホンゴ") == [("日本語", "にほんご")]
+
+
+def test_number_counter_readings():
+    from kotokasane import dictionary as dm
+
+    d = dm.shared() if dm.installed() else None
+    for text, want in {"一匹": "いっぴき", "三匹": "さんびき", "六本": "ろっぽん", "八冊": "はっさつ", "何匹": "なんびき",
+                       "一人": "ひとり", "二十歳": "はたち", "三日": "みっか", "四時": "よじ", "3匹": "さんびき",
+                       "10分": "じゅっぷん", "三百円": "さんびゃくえん"}.items():
+        w = nlp.words(text + "だ", d)[0]
+        assert (w.text, w.reading) == (text, want), (text, w.reading)
 
 
 def test_romaji_answers():

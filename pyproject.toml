@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kotokasane"
-version = "0.3.2"
+version = "0.3.3"
 description = "Dual Japanese/English subtitles and a study player for learning Japanese from anime"
 requires-python = ">=3.10"
 dependencies = [

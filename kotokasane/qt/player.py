@@ -163,6 +163,11 @@ class SubtitleView(QWidget):
         """(text, ruby, colour override) pieces of a word: per token in Parts mode (stem / endings coloured
         separately), else per kanji run."""
         furi = self.player.opt("furigana")
+        joined = "".join(nlp.kata_to_hira(t.reading) for t in w.tokens)
+        if self.player.opt("pos_colors") and w.tokens and joined != nlp.kata_to_hira(w.reading):
+            # a compound with its own reading (一匹 いっぴき): ruby from the whole word, one colour
+            color = POS_COLORS[pos_kind(w.tokens[0])]
+            return [(piece, ruby, color) for piece, ruby in (nlp.furigana(w.text, w.reading) if furi else [(w.text, None)])]
         if self.player.opt("pos_colors") and w.tokens:
             out = []
             for k, t in enumerate(w.tokens):
