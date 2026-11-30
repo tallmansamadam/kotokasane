@@ -242,6 +242,8 @@ class Builder:
         tl, nl = s["target_lang"], s["native_lang"]
         r = self.result
         r.video = video
+        if video and not os.path.exists(video):
+            raise FileNotFoundError(f"video not found: {video!r}")
         q = query or (Query.from_video(video, (tl, nl)) if video else Query(langs=(tl, nl)))
         r.query = q
         self.log(f"Looking for {tl}+{nl} subtitles for: {q.title or '?'}"
@@ -317,6 +319,10 @@ class Builder:
                     continue
                 ref, ref_name, onsets, lead = self.reference_for(t, trusted)
                 if ref is None:
+                    if self.result.video and self.settings["sync"] != "none":
+                        # there is a video but nothing to check against: never show unverified subtitles
+                        self.log(f"[{lang}]   rejected {t.source}: can't check it against the video's audio")
+                        continue
                     if best is None:
                         best = (0.0, t, timing.SyncResult(method="none"))
                     continue
