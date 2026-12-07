@@ -161,6 +161,33 @@ class Study:
         """A card for one kanji (front: the character; back: meanings, readings, stroke order, your words)."""
         return self._add_special("kanji", literal, reading, meaning, details)
 
+    def add_kanji_cards(self, text: str, reading: str, lemma: str, lemma_reading: str = "") -> tuple[list[str], list[str]] | None:
+        """A card for each kanji of a word as seen. Returns (newly added, already had); None without kanji data."""
+        from . import kanji, nlp
+
+        kdb = kanji.shared()
+        if kdb is None:
+            return None
+        here = kanji.readings_in(text, reading)
+        have = {c.lemma for c in self.all_cards() if c.kind == "kanji"}
+        new, old = [], []
+        for ch in dict.fromkeys(text):
+            k = kdb.get(ch) if nlp.KANJI.match(ch) else None
+            if k is None:
+                continue
+            if ch in have:
+                old.append(ch)
+                continue
+            words = self.words_with(ch)
+            if not any(x[0] == lemma for x in words):
+                words.insert(0, (lemma, lemma_reading, ""))
+            self.add_kanji_card(ch, "、".join((k.on + k.kun)[:4]), ", ".join(k.meanings[:4]),
+                                {"on": k.on[:4], "kun": k.kun[:4], "strokes": k.strokes, "grade": k.grade, "jlpt": k.jlpt,
+                                 "freq": k.freq, "words": words[:8], "seen_in": text,
+                                 "reading_here": here.get(ch, ("", ""))[0]})
+            new.append(ch)
+        return new, old
+
     def add_form_card(self, surface: str, lemma: str, meaning: str, details: dict, sentence: str = "",
                       sentence_native: str = "", video: str = "", start_ms: int = 0, end_ms: int = 0,
                       audio: str = "", tag: str = "") -> int:

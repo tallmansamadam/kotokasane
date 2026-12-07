@@ -426,19 +426,24 @@
         : `<div class="ds-s">${escapeHtml((r && r.error) || "No entry")}</div>`) + breakdownHtml(w) +
       `<div class="ds-btns"><button data-s="known">Known</button><button data-s="learning">Learning</button>` +
       `<button data-s="ignored">Ignore</button><button data-mine="1" ${cue.mt ? "disabled title='machine translated line'" : ""}>＋ Card</button></div>`;
+    const mine = () => {
+      const native = active(byId(state.nl), cue.start + state.offsets.tl + 1, state.offsets.nl).map((c) => c.text).join(" ");
+      return server("/mine", { lemma: r && r.whole && head ? head.headword : w.lemma, reading: head ? head.reading : w.lemma_reading,
+        meaning: head ? head.senses.slice(0, 2).map((s) => s.gloss.slice(0, 3).join("; ")).join(" / ") : "",
+        sentence: cue.text.replace(/\n/g, " "), sentence_native: native, url: location.href, time: cue.start, mt: !!cue.mt });
+    };
     pop.addEventListener("click", async (e) => {
       e.stopPropagation();
       const b = e.target.closest("button");
       if (!b) return;
       if (b.dataset.s) {
-        await server("/word", { lemma: w.lemma, status: b.dataset.s });
+        // Learning also adds the sentence card and (on the server) the kanji cards
+        if (b.dataset.s === "learning" && !cue.mt) await mine();
+        await server("/word", { ...wordQuery(w), lemma: w.lemma, status: b.dataset.s });
         annotateCache.clear(); infoCache.clear(); lastKey = "";
         pop.remove();
       } else if (b.dataset.mine) {
-        const native = active(byId(state.nl), cue.start + state.offsets.tl + 1, state.offsets.nl).map((c) => c.text).join(" ");
-        await server("/mine", { lemma: r && r.whole && head ? head.headword : w.lemma, reading: head ? head.reading : w.lemma_reading,
-          meaning: head ? head.senses.slice(0, 2).map((s) => s.gloss.slice(0, 3).join("; ")).join(" / ") : "",
-          sentence: cue.text.replace(/\n/g, " "), sentence_native: native, url: location.href, time: cue.start, mt: !!cue.mt });
+        await mine();
         b.textContent = "Added ✓";
       }
     });

@@ -285,6 +285,9 @@ _DIALOGUE_STYLE = re.compile(r"default|main|dial|italic|flash|thought|narrat|top
 
 _OWN_STYLE = re.compile(r"^(TL|NL)(-MT)?$")  # kotokasane's own dual-subtitle styles
 _RUBY_STYLE = re.compile(r"ruby|furigana|reading", re.I)
+_HALF_HEIGHT = re.compile(r"^\{[^}]*\\fscy(?:[1-5]\d|60)(?![\d.])[^}]*\}")
+_KANA_ONLY = re.compile(r"[\u3040-\u30ff\s\u3000]+")
+_HAS_KANJI = re.compile(r"[\u3400-\u9fff々]")
 
 
 def classify_style(style: str, raw_text: str = "") -> str:
@@ -302,8 +305,18 @@ def classify_style(style: str, raw_text: str = "") -> str:
     return "dialogue"
 
 
+def _drop_small_readings(cues: list[Cue], small: list[Cue]) -> list[Cue]:
+    """TV-caption rips draw furigana as separate half-size events in the dialogue style. Size alone is the
+    marker (まずは, でも are real rows); one is only dropped if full-size text with kanji is shown with it."""
+    ids = {id(c) for c in small}
+    words = [c for c in cues if id(c) not in ids and _HAS_KANJI.search(c.text)]
+    gone = {id(s) for s in small if any(overlap(s, w) > 0 for w in words)}
+    return [c for c in cues if id(c) not in gone]
+
+
 def parse_ass(text: str) -> list[Cue]:
     cues: list[Cue] = []
+    small: list[Cue] = []  # half-size kana: probably furigana
     fields = ["layer", "start", "end", "style", "name", "marginl", "marginr", "marginv", "effect", "text"]
     in_events = False
     for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
@@ -340,7 +353,9 @@ def parse_ass(text: str) -> list[Cue]:
             prev.text += "\n" + body  # one cue laid out as several positioned rows (furigana layout)
             continue
         cues.append(Cue(start, end, body, style=style, kind=classify_style(style, raw)))
-    return cues
+        if _HALF_HEIGHT.match(raw) and _KANA_ONLY.fullmatch(body):
+            small.append(cues[-1])
+    return _drop_small_readings(cues, small) if small else cues
 
 
 # ------------------------------------------------------------------------------------- TTML

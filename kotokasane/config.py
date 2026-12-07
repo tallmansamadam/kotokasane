@@ -10,7 +10,7 @@ import threading
 from pathlib import Path
 
 APP = "kotokasane"
-VERSION = "0.4.0"  # bump on every change the user runs; shown in the window title
+VERSION = "0.5.0"  # bump on every change the user runs; shown in the window title
 PORT = 47321  # local companion server (AnkiConnect owns 8765)
 
 

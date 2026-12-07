@@ -254,6 +254,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def api_word(self, p):
         self.study.set_status(p["lemma"], p["status"])
+        if p["status"] == "learning" and p.get("text"):
+            self.study.add_kanji_cards(p["text"], p.get("surface_reading", ""), p["lemma"], p.get("reading", ""))
         return {"ok": True}
 
     def api_mine(self, p):

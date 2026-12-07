@@ -314,3 +314,20 @@ def split_reading(text: str, reading: str, db: "KanjiDB | None" = None) -> list[
         return None
 
     return go(0, 0, [])
+
+
+def readings_in(text: str, reading: str) -> dict[str, tuple[str, str]]:
+    """Each kanji of a word -> (its reading in this word, 'on'/'kun'), where that can be told."""
+    from . import nlp
+
+    out: dict[str, tuple[str, str]] = {}
+    for piece, ruby in nlp.furigana(text, reading):
+        if not ruby or not nlp.KANJI.search(piece):
+            continue
+        split = split_reading(piece, ruby)
+        if split:
+            for ch, r, kind in split:
+                out.setdefault(ch, (r, kind))
+        elif len(piece) == 1:
+            out.setdefault(piece, (ruby, ""))
+    return out

@@ -84,3 +84,17 @@ def test_kanji_readings_inside_words():
     assert [r for _, r, _ in kanji.split_reading("学校", "がっこう")] == ["がっ", "こう"]
     assert [r for _, r, _ in kanji.split_reading("人々", "ひとびと")] == ["ひと", "びと"]
     assert kanji.split_reading("今日", "きょう") is None  # read as a whole
+
+
+def test_kanji_cards_for_a_word_are_added_once(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from kotokasane import kanji
+    from kotokasane.study import Study
+
+    info = SimpleNamespace(on=["リョク"], kun=["ちから"], meanings=["power"], strokes=2, grade=1, jlpt=4, freq=62)
+    monkeypatch.setattr(kanji, "shared", lambda: {"呪": info, "力": info, "学": info})
+    st = Study(tmp_path / "s.db")
+    assert st.add_kanji_cards("呪力", "じゅりょく", "呪力", "じゅりょく") == (["呪", "力"], [])
+    assert st.add_kanji_cards("学力", "がくりょく", "学力") == (["学"], ["力"])
+    assert [c.lemma for c in st.all_cards()] == ["呪", "力", "学"]

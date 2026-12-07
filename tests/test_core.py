@@ -283,3 +283,15 @@ def test_builds_survive_moving_the_video(tmp_path, monkeypatch):
     c.write_bytes(b"y" * 51)
     assert pipeline.cached(str(c)) is None
     assert json.loads(old.read_text("utf-8"))["video"] == str(a)  # the old entry is left alone
+
+
+def test_half_size_furigana_events_are_not_lines():
+    head = "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+    rows = [("0:00:01.00,0:00:03.00", r"{\pos(252,353)\c&H0000FFFF\fscx50\fscy50}じゅりょく"),
+            ("0:00:01.00,0:00:03.00", r"{\pos(252,407)\c&H0000FFFF}呪力の強弱{\fscx50}。"),
+            ("0:00:04.00,0:00:06.00", r"{\pos(172,437)}まずは"),  # a real row, full size
+            ("0:00:04.00,0:00:06.00", r"{\pos(172,497)\fscx50}「{\fscx100}質量{\fscx50}」"),  # narrow, not small
+            ("0:00:07.00,0:00:08.00", r"{\fscx50\fscy50}ひそひそ"),  # small, but no kanji it could be a reading of
+            ("0:00:09.00,0:00:10.00", r"{\fscx50\fscy50}小声")]
+    cues = subs.parse_ass(head + "\n".join(f"Dialogue: 0,{t},Default,,0,0,0,,{x}" for t, x in rows))
+    assert [c.text for c in cues] == ["呪力の強弱。", "まずは", "「質量」", "ひそひそ", "小声"]

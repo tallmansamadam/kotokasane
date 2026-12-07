@@ -700,18 +700,7 @@ def register_row(w: nlp.Word, entries) -> QWidget | None:
 
 
 def kanji_in_word(w: nlp.Word) -> dict[str, tuple[str, str]]:
-    """Each kanji of the word -> (its reading in this word, 'on'/'kun'), where that can be told."""
-    out: dict[str, tuple[str, str]] = {}
-    for piece, ruby in nlp.furigana(w.text, w.reading):
-        if not ruby or not nlp.KANJI.search(piece):
-            continue
-        split = kanjimod.split_reading(piece, ruby)
-        if split:
-            for ch, r, kind in split:
-                out.setdefault(ch, (r, kind))
-        elif len(piece) == 1:
-            out.setdefault(piece, (ruby, ""))
-    return out
+    return kanjimod.readings_in(w.text, w.reading)
 
 
 def breakdown_grid(w: nlp.Word, d) -> QGridLayout | None:
@@ -919,20 +908,25 @@ class LookupPopup(QWidget):
             lay.addWidget(sec)
             lay.addLayout(built)
         status = player.statuses.get(w.lemma, NEW)
+        meaning = entries[0].short(3) if entries else ""
+        headword = entries[0].headword if whole and entries else w.lemma  # a set phrase is carded whole
         row = QHBoxLayout()
         self.status_btns = {}
         for label, st in (("Known", KNOWN), ("Learning", LEARNING), ("Ignore", IGNORED)):
             b = QPushButton(("✓ " if status == st else "") + label)
-            b.clicked.connect(lambda _=False, st=st: self._mark(w.lemma, st))  # stays open: keep exploring the word
+            if st == LEARNING:
+                b.setProperty("class", "primary")
+                b.setToolTip("Marks the word and adds its sentence card and kanji cards in one go")
+                b.clicked.connect(lambda: self._mark(w.lemma, LEARNING, player.learn(w, headword, reading, meaning, cue)))
+            else:
+                b.clicked.connect(lambda _=False, st=st: self._mark(w.lemma, st))  # stays open: keep exploring the word
             self.status_btns[st] = (b, label)
             row.addWidget(b)
-        meaning = entries[0].short(3) if entries else ""
         add = QPushButton("＋ Card")
-        add.setProperty("class", "primary")
         add.setEnabled(not (cue.mt and not player.settings["mine_from_mt"]))
         self.msg = QLabel("")
         self.msg.setStyleSheet(f"color:{T.TEAL}; font-size:12px")
-        headword = entries[0].headword if whole and entries else w.lemma  # a set phrase is carded whole
+        self.msg.setWordWrap(True)
         add.clicked.connect(lambda: self.msg.setText(player.add_card(headword, reading, meaning, cue)))
         add.setToolTip("Sentence card for this line (words from the same line share one card)")
         row.addWidget(add)
@@ -973,11 +967,13 @@ class LookupPopup(QWidget):
 # ------------------------------------------------------------------------------- the gate
 
 
-def _popup_mark(self, lemma, status):
-    self._player.set_status(lemma, status)
+def _popup_mark(self, lemma, status, done=""):
+    if not done:
+        self._player.set_status(lemma, status)
     for st, (b, label) in self.status_btns.items():
         b.setText(("✓ " if st == status else "") + label)
-    self.msg.setText({KNOWN: "Marked as known", LEARNING: "Marked as learning", IGNORED: "Ignored"}[status])
+    self.msg.setText(done or {KNOWN: "Marked as known", IGNORED: "Ignored"}[status])
+    self.adjustSize()  # the message may need a second line
 
 
 LookupPopup._mark = _popup_mark
@@ -1182,6 +1178,7 @@ class PlayerPage(QWidget):
         self.current_tl = None
         self.card: WordCard | None = None
         self.popup: LookupPopup | None = None
+        self._cutting: set = set()  # card media being written right now
         self.paused_by_hover = False
         self._last_key = None
         self._grammar_line = None
@@ -1995,36 +1992,49 @@ class PlayerPage(QWidget):
         audio, image = media_dir / f"{stem}.mp3", media_dir / f"{stem}.jpg"
         card_id = self.study.add_card(lemma, reading, meaning, cue.text.replace("\n", " "), self.native_for(cue),
                                       video, start, end, str(audio), str(image), tag)
-
-        def work():
-            media.extract_clip(video, start, end, audio, self.audio_stream)
-            media.extract_frame(video, (start + end) // 2, image)
-            self._voice_only(audio)
-
-        threading.Thread(target=work, daemon=True).start()
+        self._save_media(start, end, audio, image)
         if not quiet:
             self.app.status(f"Card added: {lemma}")
         return f"Added card #{card_id}"
 
     def add_kanji_cards(self, w: nlp.Word) -> str:
-        kdb = kanjimod.shared()
-        if kdb is None:
+        done = self.study.add_kanji_cards(w.text, w.reading, w.lemma, w.lemma_reading)
+        if done is None:
             return "Kanji data not installed (Settings)"
-        here = kanji_in_word(w)
-        made = []
-        for ch in dict.fromkeys(w.text):
-            k = kdb.get(ch) if nlp.KANJI.match(ch) else None
-            if k is None:
-                continue
-            words = self.study.words_with(ch)
-            if not any(x[0] == w.lemma for x in words):
-                words.insert(0, (w.lemma, w.lemma_reading, ""))
-            details = {"on": k.on[:4], "kun": k.kun[:4], "strokes": k.strokes, "grade": k.grade, "jlpt": k.jlpt,
-                       "freq": k.freq, "words": words[:8], "seen_in": w.text, "reading_here": here.get(ch, ("", ""))[0]}
-            self.study.add_kanji_card(ch, "、".join((k.on + k.kun)[:4]), ", ".join(k.meanings[:4]), details)
-            made.append(ch)
-        self.app.status(f"Kanji card{'s' if len(made) > 1 else ''}: {' '.join(made)}")
-        return f"Kanji card{'s' if len(made) > 1 else ''} saved: {' '.join(made)}" if made else "No kanji data for these"
+        new, old = done
+        if new:
+            self.app.status(f"Kanji added: {' '.join(new)}")
+            return f"Kanji added: {' '.join(new)}"
+        return f"Kanji already in your cards: {' '.join(old)}" if old else "No kanji data for these"
+
+    def learn(self, w: nlp.Word, lemma, reading, meaning, cue: Cue) -> str:
+        """The Learning button: mark the word, card this line, card its kanji - one press for new material."""
+        self.set_status(w.lemma, LEARNING)
+        out = ["Learning", self.add_card(lemma, reading, meaning, cue)]
+        if nlp.KANJI.search(w.text):
+            out.append(self.add_kanji_cards(w))
+        return " · ".join(out)
+
+    def _save_media(self, start, end, audio, image=None):
+        """Cut a card's clip/screenshot in the background, once: several words of a line share the files."""
+        video, stream = self.video, self.audio_stream
+        want = [p for p in (audio, image) if p is not None and not p.exists() and p not in self._cutting]
+        if not want:
+            return
+        self._cutting.update(want)
+
+        def work():
+            try:
+                if audio in want:
+                    media.extract_clip(video, start, end, audio, stream)
+                if image in want:
+                    media.extract_frame(video, (start + end) // 2, image)
+                if audio in want:
+                    self._voice_only(audio)
+            finally:
+                self._cutting.difference_update(want)
+
+        threading.Thread(target=work, daemon=True).start()
 
     def add_form_card(self, w: nlp.Word, cue: Cue) -> str:
         details = grammar.form_details(w)
@@ -2035,9 +2045,7 @@ class PlayerPage(QWidget):
         meaning = entries[0].short(2) if entries else ""
         start, end = cue.start + self.offsets["tl"], cue.end + self.offsets["tl"]
         audio = self.study.media_dir() / f"ds_{video_key(self.video)}_{start}.mp3"
-        if not audio.exists():
-            threading.Thread(target=lambda: (media.extract_clip(self.video, start, end, audio, self.audio_stream),
-                                             self._voice_only(audio)), daemon=True).start()
+        self._save_media(start, end, audio)
         info = {"parts": [(p, g) for p, g, _ in details], "notes": [n for _, _, n in details if n],
                 "breakdown": grammar.breakdown(w, d), "register": [b[0] for b in grammar.register(w, entries)]}
         cid = self.study.add_form_card(w.text, w.lemma, meaning, info, cue.text.replace("\n", " "), self.native_for(cue),
