@@ -214,10 +214,18 @@ class SubtitleView(QWidget):
         native = " ".join(c.text.replace("\n", " ") for c in self.nl)
         word_colors, en_spans = {}, []
         words = [w for cue in self.tl for line in cue.text.split("\n") for w in pl.analyze(line)]
-        if pl.opt("match") and native and words and not pl.opt("pos_colors"):
+        parts = pl.opt("pos_colors")
+        self.en_hover = []  # English spans of the hovered Japanese word
+        if (pl.opt("match") or parts) and native and words:
             for pr in align.align(words, native, dictmod.shared(), reserved=gate_colors):
-                word_colors[id(words[pr.jp_index])] = pr.color
-                en_spans += [(a, b, pr.color) for a, b in pr.en_spans]
+                w = words[pr.jp_index]
+                # Parts mode: the English takes the colour its Japanese word is drawn in
+                color = POS_COLORS[pos_kind(w.tokens[0])] if parts and w.tokens else pr.color
+                word_colors[id(w)] = color
+                en_spans += [(a, b, color) for a, b in pr.en_spans]
+                if w is self.hover_word:
+                    self.en_hover = list(pr.en_spans)
+        self.en_spans = en_spans
         for w in words:
             if w.lemma in gate_colors:
                 word_colors[id(w)] = gate_colors[w.lemma]
@@ -335,7 +343,7 @@ class SubtitleView(QWidget):
                 p.setPen(QPen(QColor(color), 3 if strong else 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
                 p.drawLine(QPointF(x0 + 1, base), QPointF(x - 1, base))
             elif status in STATUS_COLORS:
-                pen = QPen(QColor(STATUS_COLORS[status]), 1.4)
+                pen = QPen(QColor(T.FAINT if self.player.opt("match") else STATUS_COLORS[status]), 1.4)
                 if status == NEW:
                     pen.setStyle(Qt.PenStyle.DotLine)
                 p.setPen(pen)
@@ -367,6 +375,10 @@ class SubtitleView(QWidget):
             x = (width - rw) / 2
             for mt, ww in row:
                 color = next((c for a, b, c in spans if a < mt.end() and mt.start() < b), None)
+                if any(a < mt.end() and mt.start() < b for a, b in self.en_hover):
+                    p.setPen(Qt.PenStyle.NoPen)
+                    p.setBrush(QColor(255, 255, 255, 40))
+                    p.drawRoundedRect(QRectF(x - 3, y - 1, ww + 6, m.height() + 3), 5, 5)
                 p.setPen(QColor(color) if color else fg)
                 p.drawText(QPointF(x, y + m.ascent()), mt.group(0))
                 if color:

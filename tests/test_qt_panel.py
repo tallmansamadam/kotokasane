@@ -92,3 +92,22 @@ def test_processing_view_saws_through_log_lines(app):
     v.grab()
     v.stop()
     assert not v.timer.isActive()
+
+
+@pytest.mark.parametrize("opts", [{"match": True}, {"match": False, "pos_colors": True}])
+def test_english_is_coloured_like_its_japanese_word(app, opts):
+    """Colour match and Parts mode both colour the English partner, in the Japanese word's colour."""
+    from kotokasane import dictionary as dm
+    from kotokasane.qt.player import POS_COLORS, SubtitleView
+
+    if not dm.installed():
+        pytest.skip("dictionary not installed")
+    en = "My blood ain't free, though."
+    v = SubtitleView(FakePlayer(**opts))
+    v.resize(1000, v.height())
+    v.show_lines([Cue(0, 1, "俺の血はタダじゃねえ")], [Cue(0, 1, en)])
+    v.grab()
+    got = {en[a:b]: c for a, b, c in v.en_spans}
+    assert {"My", "blood"} <= got.keys()
+    if opts.get("pos_colors"):
+        assert got["blood"] == POS_COLORS["noun"] and got["My"] == POS_COLORS["pronoun"]
