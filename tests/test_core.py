@@ -294,4 +294,23 @@ def test_half_size_furigana_events_are_not_lines():
             ("0:00:07.00,0:00:08.00", r"{\fscx50\fscy50}ひそひそ"),  # small, but no kanji it could be a reading of
             ("0:00:09.00,0:00:10.00", r"{\fscx50\fscy50}小声")]
     cues = subs.parse_ass(head + "\n".join(f"Dialogue: 0,{t},Default,,0,0,0,,{x}" for t, x in rows))
-    assert [c.text for c in cues] == ["呪力の強弱。", "まずは", "「質量」", "ひそひそ", "小声"]
+    assert [c.text for c in cues] == ["呪力の強弱。", "まずは\n「質量」", "ひそひそ", "小声"]
+
+
+def test_two_row_tv_captions_become_one_line():
+    head = "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+    ruby = [(1, r"{\pos(252,353)\fscx50\fscy50}じゅりょく")]  # marks the file as a TV-caption rip
+    rows = [(1, r"{\pos(252,407)\c&H0000FFFF}呪力の強弱だけじゃなく"), (1, r"{\pos(252,497)\c&H0000FFFF}形状からも➡"),
+            (3, r"{\pos(172,437)}≪あの日から"), (3, r"{\pos(212,497)}言い聞かせている≫"),  # indented under an open ≪
+            (5, r"{\pos(412,437)\c&H0000FFFF}私も…。"), (5, r"{\pos(412,497)\c&H0000FF00}ダメです。"),  # another colour
+            (7, r"{\pos(352,437)}知らない。"), (7, r"{\pos(392,497)}ドカッ！"),  # indented, nothing open
+            (9, r"{\pos(172,437)}（回想）"), (9, r"{\pos(172,497)}行こう。"),
+            (11, r"{\pos(172,437)}（恵）先生。"), (11, r"{\pos(172,497)}（虎杖）寝るんだな。")]  # two speakers
+
+    def parse(rs):
+        return [c.text for c in subs.parse_ass(head + "\n".join(
+            f"Dialogue: 0,0:00:{t:02}.00,0:00:{t + 1:02}.50,Default,,0,0,0,,{x}" for t, x in rs))]
+
+    assert parse(ruby + rows) == ["呪力の強弱だけじゃなく\n形状からも➡", "≪あの日から\n言い聞かせている≫", "私も…。", "ダメです。",
+                                  "知らない。", "ドカッ！", "（回想）\n行こう。", "（恵）先生。", "（虎杖）寝るんだな。"]
+    assert len(parse(rows)) == len(rows)  # any other .ass file: rows left alone

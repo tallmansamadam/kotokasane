@@ -314,8 +314,43 @@ def _drop_small_readings(cues: list[Cue], small: list[Cue]) -> list[Cue]:
     return [c for c in cues if id(c) not in gone]
 
 
+_POS = re.compile(r"\\pos\(\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)\s*\)")
+_COLOUR = re.compile(r"\\1?c(&H[0-9A-Fa-f]+)")
+_OPENERS = (("≪", "≫"), ("＜", "＞"), ("((", "))"), ("「", "」"), ("『", "』"))
+_SPEAKER = re.compile(r"[⚞\s]*（[^）]+）")
+
+
+def _continues(a: Cue, b: Cue, raw_a: str, raw_b: str) -> bool:
+    """TV captions: is `b` the second row of `a`'s sentence, not another speaker shown at the same time? Same
+    colour, and the same left edge - or one character in, under the text of a row that opened a ≪ or ((."""
+    pa, pb = _POS.search(raw_a), _POS.search(raw_b)
+    if (a.start, a.end, a.style, a.kind) != (b.start, b.end, b.style, b.kind) or not pa or not pb:
+        return False
+    if [m.group(1) for m in _COLOUR.finditer(raw_a)][:1] != [m.group(1) for m in _COLOUR.finditer(raw_b)][:1]:
+        return False
+    if float(pb[2]) <= float(pa[2]) or _SPEAKER.match(b.text):
+        return False
+    indent = float(pb[1]) - float(pa[1])
+    still_open = any(a.text.count(o) > a.text.count(c) for o, c in _OPENERS)
+    return abs(indent) < 1 or (still_open and 0 < indent <= 50)
+
+
+def _join_rows(cues: list[Cue], raws: dict[int, str]) -> list[Cue]:
+    out: list[Cue] = []
+    last = ""  # raw text of the latest row of out[-1]
+    for c in cues:
+        raw = raws.get(id(c), "")
+        if out and _continues(out[-1], c, last, raw):
+            out[-1].text += "\n" + c.text
+        else:
+            out.append(c)
+        last = raw
+    return out
+
+
 def parse_ass(text: str) -> list[Cue]:
     cues: list[Cue] = []
+    raws: dict[int, str] = {}
     small: list[Cue] = []  # half-size kana: probably furigana
     fields = ["layer", "start", "end", "style", "name", "marginl", "marginr", "marginv", "effect", "text"]
     in_events = False
@@ -353,9 +388,11 @@ def parse_ass(text: str) -> list[Cue]:
             prev.text += "\n" + body  # one cue laid out as several positioned rows (furigana layout)
             continue
         cues.append(Cue(start, end, body, style=style, kind=classify_style(style, raw)))
+        raws[id(cues[-1])] = raw
         if _HALF_HEIGHT.match(raw) and _KANA_ONLY.fullmatch(body):
             small.append(cues[-1])
-    return _drop_small_readings(cues, small) if small else cues
+    kept = _drop_small_readings(cues, small) if small else cues
+    return _join_rows(kept, raws) if len(kept) < len(cues) else cues  # (readings dropped: a TV-caption rip)
 
 
 # ------------------------------------------------------------------------------------- TTML
