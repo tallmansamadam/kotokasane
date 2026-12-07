@@ -191,6 +191,12 @@ def cmd_align_worker(args):
     neural.worker()
 
 
+def cmd_install_jellyfin(args):
+    from .install import install_jellyfin
+
+    print(install_jellyfin())
+
+
 def cmd_install_shortcuts(args):
     from .install import install_shortcuts
 
@@ -353,6 +359,8 @@ def main(argv=None):
 
     isc = sub.add_parser("install-shortcuts", help="desktop and Start menu shortcuts (Windows)")
     isc.set_defaults(fn=cmd_install_shortcuts)
+    ij = sub.add_parser("install-jellyfin", help="add the study overlay to Jellyfin's player (browser and Desktop)")
+    ij.set_defaults(fn=cmd_install_jellyfin)
 
     iv = sub.add_parser("install-vlc", help="install the VLC extension")
     iv.set_defaults(fn=cmd_install_vlc)

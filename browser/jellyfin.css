@@ -1,0 +1,43 @@
+/* Kotokasane in Jellyfin: the app's dark look */
+.ds-card, .ds-popup, .ds-panel {
+  background: #1b1e27; color: #e8eaf0; border: 1px solid #343948; border-radius: 12px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.6); padding: 14px 16px; font: 14px/1.45 "Segoe UI", "Yu Gothic UI", sans-serif;
+}
+.ds-card .ds-rd, .ds-popup .ds-rd, .ds-from .ds-rd { color: #a9afc0; }
+.ds-card .ds-pos, .ds-popup .ds-pos, .ds-card .ds-dim, .ds-popup .ds-dim, .ds-card .ds-foot, .ds-popup .ds-s i { color: #7b8296; }
+.ds-card .ds-sec, .ds-popup .ds-sec { color: #8c9bff; font-size: 11px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; margin-top: 10px; }
+.ds-card .ds-kbig, .ds-card svg.ds-strokes { background: #12141b; border-color: #343948; border-radius: 8px; }
+.ds-card svg.ds-strokes path.ds-ghost { stroke: #2c3040; }
+.ds-card svg.ds-strokes path.ds-stroke { stroke: #f4f5f8; }
+.ds-card svg.ds-strokes .ds-num { fill: #ff8d6b; }
+.ds-popup .ds-btns { flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.ds-popup button {
+  font: 13px "Segoe UI", sans-serif; padding: 6px 12px; color: #e8eaf0; background: #252936; border: 1px solid #343948; border-radius: 8px;
+}
+.ds-popup button:hover { background: #30364a; }
+.ds-popup button[data-s="learning"] { background: #8c9bff; border-color: #8c9bff; color: #10131c; font-weight: 600; }
+.ds-popup button:disabled { opacity: 0.45; cursor: default; }
+.ds-popup .ds-msg { color: #5fd3c6; }
+#kotokasane-overlay .ds-line { display: table; border-radius: 8px; background: rgba(12, 13, 18, 0.66); }
+#kotokasane-overlay .ds-nl { border-radius: 8px; background: rgba(12, 13, 18, 0.6); }
+
+html.ds-hide-native .videoSubtitles, html.ds-hide-native .videoPlayerContainer canvas { visibility: hidden !important; }
+html.ds-hide-native .videoPlayerContainer video::cue { color: transparent !important; background: transparent !important; text-shadow: none !important; }
+
+.videoOsdBottom .ds-toggle, .videoOsdBottom .ds-options { font-family: "Yu Gothic UI", "Noto Sans JP", sans-serif; font-weight: 700; color: inherit; opacity: 0.6; }
+.videoOsdBottom .ds-toggle { font-size: 1.45em; }
+.videoOsdBottom .ds-toggle.ds-on { color: #8c9bff; opacity: 1; }
+.videoOsdBottom .ds-options { padding-left: 0; padding-right: 0.4em; }
+.ds-panel { position: fixed; z-index: 2147483647; width: 330px; text-align: left; }
+.ds-panel label { display: flex; align-items: center; gap: 8px; padding: 5px 0; cursor: pointer; }
+.ds-panel input { accent-color: #8c9bff; width: 16px; height: 16px; margin: 0; }
+.ds-panel select { background: #252936; color: inherit; border: 1px solid #343948; border-radius: 6px; padding: 3px 6px; font: inherit; }
+.ds-panel kbd { margin-left: auto; color: #7b8296; font: 12px "Segoe UI", sans-serif; }
+.ds-panel .ds-keys { color: #7b8296; font-size: 12px; margin-top: 8px; border-top: 1px solid #343948; padding-top: 8px; }
+#kotokasane-status {
+  position: fixed; z-index: 2147483647; top: 18px; left: 50%; transform: translateX(-50%); max-width: 70vw; padding: 8px 16px; border-radius: 18px;
+  background: rgba(27, 30, 39, 0.92); color: #e8eaf0; font: 14px "Segoe UI", sans-serif; opacity: 0; transition: opacity 0.2s; pointer-events: none;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+#kotokasane-status.ds-on { opacity: 1; }
+.ds-card, .ds-popup, .ds-panel { max-width: calc(100vw - 16px); box-sizing: border-box; }

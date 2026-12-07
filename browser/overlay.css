@@ -115,3 +115,9 @@
 .ds-card svg.ds-strokes .ds-num { font: 8px "Segoe UI", sans-serif; fill: #c0392b; }
 .ds-from { margin: -2px 0 6px; font-size: 13px; }
 .ds-from b { font-size: 15px; font-weight: 600; }
+.ds-reg { margin: 2px 0 6px; }
+.ds-reg span { display: inline-block; margin-right: 6px; padding: 0 7px; border: 1px solid; border-radius: 9px; font-size: 11px; }
+.ds-card .ds-split { font: 14px "Yu Gothic UI", sans-serif; }
+.ds-card .ds-split b { font-size: 18px; }
+.ds-card .ds-here { color: #6f80f0; }
+.ds-popup .ds-msg { margin-top: 8px; min-height: 18px; color: #1a8a7c; font-size: 12px; }

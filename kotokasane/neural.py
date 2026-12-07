@@ -276,6 +276,10 @@ class Aligner:
                 self._wake()
             return found
 
+    def gave_up(self, jp: list[str], en: str) -> bool:
+        k = self.key(jp, en)
+        return k in self.memory and self.memory[k] is None
+
     def prepare(self, lines: list[tuple[list[str], str]]):
         """Work through an episode in the background, replacing whatever was queued before."""
         with self.cond:
@@ -349,6 +353,31 @@ class Aligner:
                     self.ready()
         except (OSError, ValueError, subprocess.SubprocessError, sqlite3.Error):
             self.failed = True  # dictionary matching carries on
+
+
+def episode_lines(tl: list, nl: list, start_ms: int = 0) -> list[tuple[list[str], str]]:
+    """Every Japanese/English combination an episode will show on screen, from `start_ms` on, then the rest."""
+    def showing(cues, t):
+        return [c for c in cues if c.start <= t < c.end and c.kind != "sign"]
+
+    tl, nl = sorted(tl, key=lambda c: c.start), sorted(nl, key=lambda c: c.start)
+    out, seen = [], set()
+    lo = [0, 0]
+    for t in sorted({c.start for c in tl + nl} | {c.end for c in tl + nl}):
+        near = []
+        for n, cues in enumerate((tl, nl)):  # cues last at most 15 s: look only at the ones around t
+            while lo[n] < len(cues) and cues[lo[n]].start < t - 20_000:
+                lo[n] += 1
+            k = lo[n]
+            while k < len(cues) and cues[k].start <= t:
+                k += 1
+            near.append(showing(cues[lo[n]:k], t))
+        jp = [line for c in near[0] for line in c.text.split("\n")]
+        en = " ".join(c.text.replace("\n", " ") for c in near[1])
+        if jp and en and (tuple(jp), en) not in seen:
+            seen.add((tuple(jp), en))
+            out.append((t, (jp, en)))
+    return [x for t, x in out if t >= start_ms - 5000] + [x for t, x in out if t < start_ms - 5000]
 
 
 _shared: Aligner | None = None

@@ -66,3 +66,26 @@ def install_shortcuts(desktop: bool = True, start_menu: bool = True) -> str:
         store.Commit()
         made.append(str(lnk))
     return "Created:\n" + "\n".join(made)
+
+
+def install_jellyfin() -> str:
+    """Build the Jellyfin plugin against the installed server and put it in its plugins folder."""
+    import re
+    import subprocess
+
+    server_info()  # tells the plugin how to reach and start Kotokasane, and where the overlay files are
+    project = Path(__file__).resolve().parent.parent / "jellyfin"
+    version = re.search(r"<Version>(.+?)</Version>", (project / "Jellyfin.Plugin.Kotokasane.csproj").read_text("utf-8"))[1]
+    r = subprocess.run(["dotnet", "build", "-c", "Release", "-v", "q", "--nologo"], cwd=project, capture_output=True, text=True)
+    if r.returncode:
+        return "The plugin didn't build:\n" + r.stdout[-2000:]
+    plugins = Path(os.environ.get("PROGRAMDATA", r"C:\ProgramData")) / "Jellyfin" / "Server" / "plugins"
+    if not plugins.is_dir():
+        return f"Jellyfin Server not found ({plugins})"
+    dest = plugins / f"Kotokasane_{version}"
+    dest.mkdir(exist_ok=True)
+    try:
+        shutil.copy2(project / "bin/Release/net9.0/Jellyfin.Plugin.Kotokasane.dll", dest)
+    except PermissionError:
+        return "Jellyfin Server is using the plugin file: stop the server (tray icon), then run this again."
+    return f"Installed {dest}.\nRestart Jellyfin Server (tray icon), then look for the 言 button while a video plays."

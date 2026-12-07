@@ -10,7 +10,7 @@ import threading
 from pathlib import Path
 
 APP = "kotokasane"
-VERSION = "0.5.1"  # bump on every change the user runs; shown in the window title
+VERSION = "0.6.0"  # bump on every change the user runs; shown in the window title
 PORT = 47321  # local companion server (AnkiConnect owns 8765)
 
 
@@ -144,6 +144,10 @@ def server_info() -> dict:
     launch = [_pythonw(), "-m", "kotokasane", "serve"]
     if info.get("launch") != launch:
         info["launch"] = launch
+        changed = True
+    overlay = str(Path(__file__).resolve().parent.parent / "browser")  # the Jellyfin plugin serves these files
+    if info.get("overlay") != overlay:
+        info["overlay"] = overlay
         changed = True
     if changed:
         path.write_text(json.dumps(info, indent=2), "utf-8")

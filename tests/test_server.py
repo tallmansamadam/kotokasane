@@ -50,3 +50,31 @@ def test_annotate_and_wordinfo(srv):
     assert [p for p, _ in read["breakdown"]] == ["読ん", "だ"]
     info = requests.post(base + "/wordinfo", json={"lemma": "本", "reading": "ほん"}, headers=h).json()
     assert info["kanji"][0]["literal"] == "本" and "entries" in info
+
+
+def test_session_endpoints_for_the_jellyfin_overlay(srv, tmp_path, monkeypatch):
+    from kotokasane import clips, pipeline
+    from kotokasane.study import Study
+    from kotokasane.subs import Cue, Track
+
+    base, token = srv
+    video = tmp_path / "ep.mkv"
+    video.write_bytes(b"x")
+    h = {"X-Kotokasane-Token": token}
+    call = lambda name, **p: requests.post(f"{base}/{name}", json=p, headers=h).json()  # noqa: E731
+    assert call("session_load", path=str(video)) == {"state": "none"}
+    r = pipeline.BuildResult()
+    r.video = str(video)
+    r.tracks = {"ja": Track([Cue(1000, 2000, "（足音）"), Cue(3000, 4000, "本を\n読んだ")], "ja"), "en": Track([Cue(3000, 4000, "I read it.")], "en")}
+    pipeline.save_cache(r)
+    got = call("session_load", path=str(video))
+    assert got["state"] == "ready" and [c["text"] for c in got["tl"]] == ["本を\n読んだ"]  # sound captions hidden
+    cut = []
+    monkeypatch.setattr(clips, "save", lambda *a, **k: cut.append(a[3].name))
+    words = [w for line in call("annotate", jp="本を\n読んだ", en="")["lines"] for w in line]
+    i = [w["lemma"] for w in words].index("読む")
+    assert call("wordinfo", lemma="読む", text="読んだ", jp="本を\n読んだ", index=i)["form"]
+    done = call("session_card", path=str(video), what="learn", jp="本を\n読んだ", index=i, start=3000, end=4000, sentence="本を\n読んだ", en="I read it.")
+    assert done["status"] == "learning" and len(cut) == 1
+    cards = [c for c in Study(tmp_path / "study.db").all_cards() if c.kind == "sentence"]
+    assert [(c.lemma, c.sentence, c.sentence_native, c.video) for c in cards] == [("読む", "本を 読んだ", "I read it.", str(video))]

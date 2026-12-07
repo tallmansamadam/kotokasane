@@ -4,6 +4,7 @@
   if (window.__kotokasaneContent) return;
   window.__kotokasaneContent = true;
 
+  const host = typeof KotokasaneHost === "undefined" ? null : KotokasaneHost;  // set inside Jellyfin (jellyfin.js)
   const state = {
     tracks: [],          // {id, label, lang, cues, source}
     tl: null, nl: null,  // assigned track ids
@@ -34,11 +35,12 @@
       } catch (e) { resolve({ error: String(e) }); }
     });
   }
-  server("/status").then((r) => { state.server = !!(r && r.ok); });
+  if (host) state.server = true;  // the plugin starts the service when it's needed
+  else server("/status").then((r) => { state.server = !!(r && r.ok); });
 
   // ------------------------------------------------------------------------------ tracks
 
-  function addTrack(cues, label, url, lang) {
+  function addTrack(cues, label, url, lang, quiet) {
     if (!cues || cues.length < 3) return null;
     lang = lang || KotokasaneParse.detectLang(cues, url);
     const sig = cues.length + ":" + cues[0].start + ":" + cues[cues.length - 1].end + ":" + lang;
@@ -47,7 +49,7 @@
     state.tracks.push(t);
     if (lang === "ja" && state.tl == null) state.tl = t.id;
     else if (lang && lang !== "ja" && state.nl == null && (lang === "en" || !state.tracks.some((x) => x.lang === "en"))) state.nl = t.id;
-    showToast(`Subtitles found: ${label || lang} (${cues.length} lines)`);
+    if (!quiet) showToast(`Subtitles found: ${label || lang} (${cues.length} lines)`);
     lastKey = "";
     return t;
   }
@@ -78,6 +80,8 @@
   // ------------------------------------------------------------------------------- video
 
   function pickVideo() {
+    if (host) { video = host.video(); return; }
+    if (document.documentElement.dataset.kotokasane) { video = null; return; }  // Jellyfin with the plugin: it draws the overlay
     let best = null, area = 0;
     for (const v of document.querySelectorAll("video")) {
       const r = v.getBoundingClientRect();
@@ -119,6 +123,7 @@
     nlBox = document.createElement("div");
     nlBox.className = "ds-nl";
     overlay.append(tlBox, nlBox);
+    if (host) for (const ev of ["click", "dblclick", "mousedown", "pointerdown"]) overlay.addEventListener(ev, (e) => e.stopPropagation());
     overlay.addEventListener("mouseenter", () => {
       if (state.opts.nativeMode === "hover") nlBox.classList.add("ds-reveal");
     });
@@ -136,12 +141,12 @@
 
   function placeOverlay() {
     const fs = document.fullscreenElement || document.webkitFullscreenElement;
-    const host = fs && fs !== video ? fs : document.documentElement;
-    if (overlay.parentNode !== host) host.appendChild(overlay);
+    const parent = fs && fs !== video ? fs : document.documentElement;
+    if (overlay.parentNode !== parent) parent.appendChild(overlay);
     const r = video.getBoundingClientRect();
     overlay.style.left = r.left + "px";
     overlay.style.width = r.width + "px";
-    overlay.style.bottom = (window.innerHeight - r.bottom + r.height * 0.06) + "px";
+    overlay.style.bottom = (window.innerHeight - r.bottom + Math.max(r.height * 0.06, host ? host.bottom() : 0)) + "px";
     overlay.style.fontSize = Math.max(14, Math.min(42, r.height / 22)) + "px";
   }
 
@@ -175,34 +180,39 @@
 
   function renderTl(cues, enText) {
     tlBox.innerHTML = "";
+    const lines = [];  // every row on screen, with its cue
     for (const c of cues) {
       const box = document.createElement("div");
       box.className = "ds-cue";
-      const lines = c.text.split("\n").map((t) => {
+      for (const t of c.text.split("\n")) {
         const d = document.createElement("div");
         d.className = "ds-line" + (c.mt ? " ds-mt" : "");
         d.textContent = t;
         box.appendChild(d);
-        return d;
-      });
+        lines.push({ d, cue: c, t });
+      }
       tlBox.appendChild(box);
-      if (state.server) decorate(lines, c, enText);
     }
+    if (state.server && lines.length) decorate(lines, enText);
   }
 
-  async function decorate(lines, cue, enText) {
-    const key = cue.text + "\u0000" + enText + "\u0000" + state.opts.match;
+  async function decorate(lines, enText, tries = 0) {
+    const jp = lines.map((l) => l.t).join("\n");
+    const key = jp + "\u0000" + enText + "\u0000" + state.opts.match;
     let r = annotateCache.get(key);
     if (!r) {
-      r = await server("/annotate", { jp: cue.text, en: enText, match: state.opts.match });
+      r = await server("/annotate", { jp, en: enText, match: state.opts.match });
       if (!r || !r.lines) return;
-      annotateCache.set(key, r);
+      if (!r.pending) annotateCache.set(key, r);
+      else if (tries < 6) setTimeout(() => { if (lines[0].d.isConnected && !card) decorate(lines, enText, tries + 1); }, 1200);  // better colours are coming
     }
+    let index = 0;
     r.lines.forEach((words, i) => {
-      const line = lines[i];
+      const { d: line, cue } = lines[i] || {};
       if (!line || !line.isConnected) return;
       line.innerHTML = "";
-      for (const w of words) {
+      for (const word of words) {
+        const w = { ...word, jp, index: index++ };
         const span = document.createElement("span");
         span.className = "ds-word" + (w.content ? ` ds-${w.status}` : "") + (w.color ? " ds-paired" : "");
         if (w.color) { span.style.color = w.color; span.style.borderBottomColor = w.color; }
@@ -272,7 +282,9 @@
   }
 
   function speak(text) {
-    if (!state.opts.speak || !window.speechSynthesis || !text) return;
+    if (!state.opts.speak || !text) return;
+    if (host && !(window.speechSynthesis && speechSynthesis.getVoices().some((v) => /^ja/i.test(v.lang)))) { host.say(text); return; }
+    if (!window.speechSynthesis) return;
     speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(text);
     u.lang = "ja-JP";
@@ -285,7 +297,16 @@
 
   // what the server needs to explain the highlighted text as written (not just its dictionary form)
   function wordQuery(w) {
-    return { text: w.text, surface_reading: w.reading, lemma: w.lemma, reading: w.lemma_reading, pos: w.pos || "", parts: w.parts || 1 };
+    return { text: w.text, surface_reading: w.reading, lemma: w.lemma, reading: w.lemma_reading, pos: w.pos || "", parts: w.parts || 1,
+      jp: w.jp, index: w.index };
+  }
+
+  const REG = { common: "#5fd3c6", polite: "#7fb2ff", honorific: "#c79bff", humble: "#c79bff", formal: "#7fb2ff", casual: "#ffb454",
+    slang: "#ff8d6b", rough: "#ff6b7a", dialect: "#e3c15a", neutral: "#8b91a3" };
+  function registerHtml(badges) {
+    if (!badges || !badges.length) return "";
+    return `<div class="ds-reg">` + badges.map(([label, tip, kind]) =>
+      `<span style="color:${REG[kind] || REG.neutral}" title="${escapeHtml(tip)}">${escapeHtml(label)}</span>`).join("") + `</div>`;
   }
 
   const toHira = (s) => (s || "").replace(/[ァ-ヶ]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0x60));
@@ -315,7 +336,7 @@
 
   async function showCard(w, span) {
     speak(w.reading || w.text);
-    const key = w.text + "|" + w.lemma;
+    const key = w.text + "|" + w.lemma + "|" + w.reading;
     let info = infoCache.get(key);
     if (!info) {
       info = await server("/wordinfo", wordQuery(w));
@@ -325,12 +346,14 @@
     if (!span.isConnected) return;
     hideCard();
     const e0 = (info.entries || [])[0];
-    let html = headHtml(w, e0, info.whole);
+    let html = headHtml(w, e0, info.whole) + registerHtml(info.register);
     if (e0) html += e0.senses.slice(0, 3).map((s, i) => `<div class="ds-s">${i + 1}. ${escapeHtml(s.gloss.slice(0, 4).join("; "))}</div>`).join("");
     else html += `<div class="ds-s ds-dim">${info.dictionary_installed ? "(no dictionary entry)" : "Dictionary not installed (Kotokasane → Settings)"}</div>`;
     html += breakdownHtml(w);
     if (info.kanji && info.kanji.length) {
       html += `<div class="ds-sec">Kanji</div>`;
+      const split = info.kanji.filter((k) => k.here && k.here[0]);  // how a compound's reading divides over its kanji
+      if (split.length > 1) html += `<div class="ds-split">${split.map((k) => `<b>${escapeHtml(k.literal)}</b> ${escapeHtml(k.here[0])}`).join(" · ")}</div>`;
       for (const k of info.kanji.slice(0, 4)) {
         const meta = [];
         if (k.strokes) meta.push(`${k.strokes} strokes`);
@@ -344,6 +367,7 @@
           : `<div class="ds-kbig">${escapeHtml(k.literal)}</div>`;
         html += `<div class="ds-krow">${svg}<div class="ds-kinfo">` +
           (k.meanings ? `<b>${escapeHtml(k.meanings.join(", "))}</b>` +
+            (k.here && k.here[0] ? `<div class="ds-here">here <b>${escapeHtml(k.here[0])}</b>${k.here[1] ? ` ${k.here[1]}` : ""}</div>` : "") +
             (k.on && k.on.length ? `<div>On: ${escapeHtml(k.on.join("、"))}</div>` : "") +
             (k.kun && k.kun.length ? `<div>Kun: ${escapeHtml(k.kun.join("、"))}</div>` : "") +
             `<div class="ds-dim">${escapeHtml(meta.join(" · "))}</div>`
@@ -365,6 +389,7 @@
     });
     popupHost().appendChild(card);
     const a = span.getBoundingClientRect();
+    if (a.top > window.innerHeight / 2) card.style.maxHeight = a.top - 44 + "px";  // fits above the word
     const top = a.top - card.offsetHeight - 10;
     card.style.left = Math.max(8, Math.min(window.innerWidth - card.offsetWidth - 8, a.left)) + "px";
     card.style.top = (top > 8 ? top : a.bottom + 10) + "px";
@@ -412,48 +437,78 @@
     run();
   }
 
+  let closePopup = () => {};
+
   async function lookup(w, cue, anchor) {
-    document.querySelectorAll(".ds-popup").forEach((p) => p.remove());
-    if (video && !video.paused) video.pause();
-    const r = await server("/lookup", wordQuery(w));
+    closePopup();
+    if (video && !video.paused) { video.pause(); if (overlay) overlay.__pausedByHover = true; }
+    const a = anchor.getBoundingClientRect();
+    const r = await server(host ? "/wordinfo" : "/lookup", wordQuery(w));
     const pop = document.createElement("div");
     pop.className = "ds-popup";
     const entries = (r && r.entries) || [];
     const head = entries[0];
-    pop.innerHTML = headHtml(w, head, r && r.whole) +
+    const kanji = [...new Set(w.text)].filter((c) => /[\u3400-\u9fff々]/.test(c));
+    const noCard = cue.mt ? "disabled title='machine translated line'" : "";
+    const tick = (st) => (r && r.status === st ? "✓ " : "");
+    pop.innerHTML = headHtml(w, head, r && r.whole) + registerHtml(r && r.register) +
       (entries.length ? entries.map((e, k) => (k ? `<div class="ds-alt">${escapeHtml(e.headword)}【${escapeHtml(e.reading)}】</div>` : "") +
         e.senses.slice(0, 4).map((s, i) => `<div class="ds-s">${i + 1}. ${escapeHtml(s.gloss.slice(0, 4).join("; "))} <i>${escapeHtml((s.pos || []).slice(0, 2).join(", "))}</i></div>`).join("")).join("")
         : `<div class="ds-s">${escapeHtml((r && r.error) || "No entry")}</div>`) + breakdownHtml(w) +
-      `<div class="ds-btns"><button data-s="known">Known</button><button data-s="learning">Learning</button>` +
-      `<button data-s="ignored">Ignore</button><button data-mine="1" ${cue.mt ? "disabled title='machine translated line'" : ""}>＋ Card</button></div>`;
+      `<div class="ds-btns"><button data-s="known">${tick("known")}Known</button>` +
+      `<button data-s="learning" title="Marks the word and adds its sentence card and kanji cards">${tick("learning")}Learning</button>` +
+      `<button data-s="ignored">${tick("ignored")}Ignore</button><button data-mine="card" ${noCard}>＋ Card</button>` +
+      (host && kanji.length ? `<button data-mine="kanji">＋ Kanji (${kanji.join(" ")})</button>` : "") +
+      (host && r && r.form ? `<button data-mine="form">＋ Form card</button>` : "") + `</div><div class="ds-msg"></div>`;
     const mine = () => {
       const native = active(byId(state.nl), cue.start + state.offsets.tl + 1, state.offsets.nl).map((c) => c.text).join(" ");
       return server("/mine", { lemma: r && r.whole && head ? head.headword : w.lemma, reading: head ? head.reading : w.lemma_reading,
         meaning: head ? head.senses.slice(0, 2).map((s) => s.gloss.slice(0, 3).join("; ")).join(" / ") : "",
         sentence: cue.text.replace(/\n/g, " "), sentence_native: native, url: location.href, time: cue.start, mt: !!cue.mt });
     };
+    const say = (text) => { pop.querySelector(".ds-msg").textContent = text; };
+    const en = currentEn;
+    // stays open: keep exploring the word
     pop.addEventListener("click", async (e) => {
       e.stopPropagation();
       const b = e.target.closest("button");
       if (!b) return;
-      if (b.dataset.s) {
+      const st = b.dataset.s, what = b.dataset.mine;
+      let done;
+      if (host && (what || st === "learning")) {
+        say("…");
+        done = await host.card(what || "learn", w, cue, en);
+      } else if (st) {
         // Learning also adds the sentence card and (on the server) the kanji cards
-        if (b.dataset.s === "learning" && !cue.mt) await mine();
-        await server("/word", { ...wordQuery(w), lemma: w.lemma, status: b.dataset.s });
-        annotateCache.clear(); infoCache.clear(); lastKey = "";
-        pop.remove();
-      } else if (b.dataset.mine) {
-        await mine();
-        b.textContent = "Added ✓";
-      }
+        if (st === "learning" && !cue.mt) await mine();
+        done = await server("/word", { ...wordQuery(w), lemma: w.lemma, status: st });
+      } else done = await mine();
+      if (!done || done.error) { say((done && done.error) || "Kotokasane not reachable"); return; }
+      say(done.message || (st ? { known: "Marked as known", learning: "Learning · cards added", ignored: "Ignored" }[st] : "Card added"));
+      annotateCache.clear(); infoCache.clear(); lastKey = "";
+      const is = st || done.status;
+      for (const x of pop.querySelectorAll("[data-s]")) x.textContent = (x.dataset.s === is ? "✓ " : "") + x.textContent.replace("✓ ", "");
     });
+    for (const ev of ["mousedown", "pointerdown", "dblclick"]) pop.addEventListener(ev, (e) => e.stopPropagation());
     popupHost().appendChild(pop);
-    const a = anchor.getBoundingClientRect();
-    pop.style.left = Math.max(8, Math.min(window.innerWidth - 400, a.left)) + "px";
+    pop.style.left = Math.max(8, Math.min(window.innerWidth - pop.offsetWidth - 8, a.left)) + "px";
     pop.style.top = Math.max(8, a.top - pop.offsetHeight - 10) + "px";
-    setTimeout(() => document.addEventListener("click", function close(ev) {
-      if (!pop.contains(ev.target)) { pop.remove(); document.removeEventListener("click", close); resumeAfterHover(); }
-    }), 0);
+    const outside = (e) => {
+      if (pop.contains(e.target)) return;
+      if (e.type === "keydown" && e.key !== "Escape") return;
+      const onWord = e.target.closest && e.target.closest(".ds-word");
+      if (!onWord) { e.stopPropagation(); e.preventDefault(); }  // closing must not also pause or leave the player
+      closePopup();
+      if (!onWord) resumeAfterHover();
+    };
+    closePopup = () => {
+      pop.remove();
+      window.removeEventListener("click", outside, true);
+      window.removeEventListener("keydown", outside, true);
+      closePopup = () => {};
+    };
+    window.addEventListener("click", outside, true);
+    window.addEventListener("keydown", outside, true);
   }
 
   function renderNl(cues) {
@@ -564,6 +619,15 @@
   chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     pickVideo();
     const hasVideo = !!video;
+    if (msg.type === "clear") {  // another episode
+      state.tracks = [];
+      state.tl = state.nl = lastTl = pausedFor = null;
+      state.offsets = { tl: 0, nl: 0 };
+      lastKey = "";
+      closePopup(); hideCard();
+      if (overlay) { tlBox.innerHTML = nlBox.innerHTML = currentEn = ""; overlay.style.display = "none"; overlay.__pausedByHover = false; }
+      return false;
+    }
     if (msg.type === "getState") {
       if (!hasVideo && !state.tracks.length) return false;
       reply({
@@ -584,7 +648,7 @@
       return false;
     }
     else if (msg.type === "addCues") {
-      const t = addTrack(msg.cues, msg.name, "", msg.lang);
+      const t = addTrack(msg.cues, msg.name, "", msg.lang, msg.quiet);
       if (t) { t.source = msg.source || "kotokasane"; if (msg.slot) state[msg.slot] = t.id; }
     }
     else if (msg.type === "pageTracks") {

@@ -17,6 +17,7 @@ python -m kotokasane                     # opens the app (Qt interface; KOTOKASA
 |---|---|
 | **App** (`python -m kotokasane`) | Player, subtitle builder, flashcard review and settings in one window |
 | **Study player** | VLC-powered video with clickable Japanese subtitles: furigana, JMdict lookups, known/learning word colours, hide-until-hover English, line-by-line navigation, auto-pause, flashcards with audio + screenshot, and **Scene Gate** |
+| **Jellyfin plugin** | The same subtitles, word cards and Learning button inside Jellyfin's player (Jellyfin Desktop and browsers), switched with the 言 button. `python -m kotokasane install-jellyfin`, then restart the server. Administrator accounts only; overlay code is served from `browser/`, so updating Kotokasane doesn't need a Jellyfin restart |
 | **VLC extension** | `python -m kotokasane install-vlc`, restart VLC, then *View → Kotokasane*. Builds and loads the dual `.ass` for whatever's playing; "Open in Study Player" continues at the same time |
 | **Browser extension** | `chrome://extensions` → Developer mode → *Load unpacked* → the `browser` folder. Overlays both languages on any HTML5 video, captures the site's own subtitle files, and (with the app running) adds furigana, lookups and flashcards |
 | **Extract** | `python -m kotokasane extract <video or folder>` saves the subtitle tracks inside videos as `<video>.<lang>.srt/.ass` next to them (language detected from the text; picture-based Blu-ray/DVD tracks are reported) |

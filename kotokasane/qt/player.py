@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QFrame, QGridLayout, QHBoxLay
                                QScrollArea, QSizePolicy, QSlider, QTabWidget, QTextBrowser, QToolButton, QTreeWidget,
                                QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from .. import align, grammar, media, neural, nlp, scenes, subs
+from .. import align, clips, grammar, media, neural, nlp, scenes, subs
 from .. import dictionary as dictmod
 from .. import kanji as kanjimod
 from ..config import Settings
@@ -1178,7 +1178,6 @@ class PlayerPage(QWidget):
         self.current_tl = None
         self.card: WordCard | None = None
         self.popup: LookupPopup | None = None
-        self._cutting: set = set()  # card media being written right now
         self.paused_by_hover = False
         self._last_key = None
         self._grammar_line = None
@@ -1551,20 +1550,8 @@ class PlayerPage(QWidget):
         threading.Thread(target=self._find_cuts, args=(video,), daemon=True).start()
 
     def _prepare_alignment(self, start_ms):
-        """Queue every Japanese/English combination the episode will show, from the start position on."""
-        if self.aligner is None:
-            return
-        lines, seen = [], set()
-        cues = self.tl_cues + self.nl_cues
-        for t in sorted({c.start for c in cues} | {c.end for c in cues}):
-            tl = [c for c in self._cue_at(self.tl_cues, self.tl_starts, t, 0) if c.kind != "sign"]
-            nl = [c for c in self._cue_at(self.nl_cues, self.nl_starts, t, 0) if c.kind != "sign"]
-            jp = [line for c in tl for line in c.text.split("\n")]
-            en = " ".join(c.text.replace("\n", " ") for c in nl)
-            if jp and en and (tuple(jp), en) not in seen:
-                seen.add((tuple(jp), en))
-                lines.append((t, (jp, en)))
-        self.aligner.prepare([x for t, x in lines if t >= start_ms - 5000] + [x for t, x in lines if t < start_ms - 5000])
+        if self.aligner is not None:
+            self.aligner.prepare(neural.episode_lines(self.tl_cues, self.nl_cues, start_ms))
 
     def _after_start(self, start_ms):
         if self.mp is None:
@@ -2016,25 +2003,8 @@ class PlayerPage(QWidget):
         return " · ".join(out)
 
     def _save_media(self, start, end, audio, image=None):
-        """Cut a card's clip/screenshot in the background, once: several words of a line share the files."""
-        video, stream = self.video, self.audio_stream
-        want = [p for p in (audio, image) if p is not None and not p.exists() and p not in self._cutting]
-        if not want:
-            return
-        self._cutting.update(want)
-
-        def work():
-            try:
-                if audio in want:
-                    media.extract_clip(video, start, end, audio, stream)
-                if image in want:
-                    media.extract_frame(video, (start + end) // 2, image)
-                if audio in want:
-                    self._voice_only(audio)
-            finally:
-                self._cutting.difference_update(want)
-
-        threading.Thread(target=work, daemon=True).start()
+        clips.save(self.video, start, end, audio, image, self.audio_stream,
+                   self.settings.get("voice_only_cards", True), self.app.status)
 
     def add_form_card(self, w: nlp.Word, cue: Cue) -> str:
         details = grammar.form_details(w)
@@ -2052,18 +2022,6 @@ class PlayerPage(QWidget):
                                        self.video, start, end, str(audio), "mt" if cue.mt else "")
         self.app.status(f"Form card: {w.text}")
         return f"Form card #{cid}: {w.text}"
-
-    def _voice_only(self, audio):
-        """Strip music and sound effects from a card's clip (worker thread)."""
-        if not self.settings.get("voice_only_cards", True):
-            return
-        from .. import voice
-
-        try:
-            if voice.available():
-                voice.isolate(audio)
-        except Exception as e:  # keep the original mix
-            self.app.status(f"Voice-only audio failed: {e}")
 
     def native_for(self, cue: Cue) -> str:
         best, best_ov = "", 0

@@ -1,0 +1,33 @@
+<div data-role="page" class="page type-interior pluginConfigurationPage" id="KotokasanePage" data-require="emby-checkbox,emby-button">
+  <div data-role="content"><div class="content-primary">
+    <h2 class="sectionTitle">Kotokasane 言重ね</h2>
+    <p>Japanese + English study subtitles in the player. While watching, press the 言 button to show or hide them.</p>
+    <form id="KotokasaneForm">
+      <label class="emby-checkbox-label"><input is="emby-checkbox" type="checkbox" id="kotoEnabled"><span>Add Kotokasane to the player</span></label>
+      <div class="fieldDescription">Takes effect when the Jellyfin page or Desktop app is next opened.</div>
+      <p id="kotoStatus"></p>
+      <button is="emby-button" type="submit" class="raised button-submit block"><span>Save</span></button>
+    </form>
+  </div></div>
+  <script>
+    (() => {
+      const id = "5b1f4d0e-6c0b-4f6e-9a53-3f0c2f7d8e41", page = document.querySelector("#KotokasanePage");
+      page.addEventListener("pageshow", async () => {
+        const c = await ApiClient.getPluginConfiguration(id);
+        page.querySelector("#kotoEnabled").checked = c.Enabled;
+        const status = page.querySelector("#kotoStatus");
+        if (!c.Enabled) { status.textContent = ""; return; }
+        status.textContent = "Checking the Kotokasane service…";
+        const r = await ApiClient.ajax({ type: "POST", url: ApiClient.getUrl("Kotokasane/Api/status"), data: "{}",
+          contentType: "application/json", dataType: "json" }).catch(() => ({}));
+        status.textContent = r.ok ? `Connected to Kotokasane ${r.version}` : `Kotokasane not reachable${r.error ? ": " + r.error : ""}`;
+      });
+      page.querySelector("#KotokasaneForm").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const c = await ApiClient.getPluginConfiguration(id);
+        c.Enabled = page.querySelector("#kotoEnabled").checked;
+        Dashboard.processPluginConfigurationUpdateResult(await ApiClient.updatePluginConfiguration(id, c));
+      });
+    })();
+  </script>
+</div>
