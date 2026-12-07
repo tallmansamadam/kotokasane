@@ -284,6 +284,8 @@ class MainWindow(QMainWindow):
                 self.player.mp.stop()
         except Exception:
             pass
+        if self.player.aligner is not None:
+            self.player.aligner.close()
         self.settings.save()
         super().closeEvent(e)
 

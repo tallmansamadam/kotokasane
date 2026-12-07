@@ -7,6 +7,7 @@ import re
 import hashlib
 import json
 import os
+import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -42,10 +43,11 @@ class BuildResult:
 
 
 def video_key(path: str) -> str:
+    """Identifies a video by name, size and date, so it is still recognised after moving folders."""
     p = Path(path)
     try:
         st = p.stat()
-        sig = f"{p.resolve()}|{st.st_size}|{int(st.st_mtime)}"
+        sig = f"{p.name}|{st.st_size}|{int(st.st_mtime)}"
     except OSError:
         sig = str(p)
     return hashlib.sha1(sig.encode("utf-8", "surrogatepass")).hexdigest()[:16]
@@ -57,8 +59,38 @@ BUILD_RULES = ["v1-original", "v2-speech-checked"]  # v2: reject tracks that don
 BUILD_VERSION = BUILD_RULES[-1]
 
 
+def _adopt_old_cache(video: str):
+    """Up to 0.3.5 the key included the folder. An old entry belongs to this file if its recorded path plus
+    this file's size and date give that entry's key; copy it (and its speech/scene data) to the new key."""
+    p, new = Path(video), video_key(video)
+    try:
+        st = p.stat()
+        entries = list((cache_dir() / "tracks").glob("*.json"))
+    except OSError:
+        return
+    for f in entries:
+        try:
+            data = json.loads(f.read_text("utf-8"))
+            was = Path(data["video"])
+        except (OSError, ValueError, KeyError):
+            continue
+        sig = f"{was.resolve()}|{st.st_size}|{int(st.st_mtime)}"
+        if was.name != p.name or hashlib.sha1(sig.encode("utf-8", "surrogatepass")).hexdigest()[:16] != f.stem:
+            continue
+        data["video"] = str(p)
+        if data.get("output") and (p.parent / Path(data["output"]).name).exists():
+            data["output"] = str(p.parent / Path(data["output"]).name)
+        for other in ("speech", "cuts", "asr"):
+            for g in (cache_dir() / other).glob(f"{f.stem}.*"):
+                shutil.copy2(g, g.with_name(new + g.name[len(f.stem):]))
+        (f.parent / f"{new}.json").write_text(json.dumps(data, ensure_ascii=False), "utf-8")
+        return
+
+
 def cached(video: str) -> BuildResult | None:
     f = cache_dir() / "tracks" / f"{video_key(video)}.json"
+    if not f.exists():
+        _adopt_old_cache(video)
     if f.exists():
         try:
             data = json.loads(f.read_text("utf-8"))

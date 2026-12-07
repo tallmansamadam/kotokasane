@@ -74,7 +74,7 @@ LEXICON = {
     "俺": "i me my mine myself", "僕": "i me my mine myself", "私": "i me my mine myself", "あたし": "i me my mine",
     "わし": "i me my", "うち": "i me my home", "自分": "myself yourself himself herself self own",
     "お前": "you your yours yourself", "あなた": "you your yours", "君": "you your", "てめえ": "you your bastard",
-    "貴様": "you bastard", "あんた": "you your", "おまえ": "you your",
+    "貴様": "you your bastard", "あんた": "you your", "おまえ": "you your",
     "俺たち": "we us our", "俺ら": "we us our", "僕ら": "we us our", "僕たち": "we us our", "私たち": "we us our",
     "我々": "we us our", "お前ら": "you guys", "お前たち": "you guys", "みんな": "everyone everybody all guys you",
     "皆": "everyone everybody all", "こいつ": "this he him guy one thing", "そいつ": "that he him guy one",
@@ -159,6 +159,11 @@ def _sounds_like(katakana: str, english: str) -> bool:
     return len(e) >= 3 and SequenceMatcher(None, r, e).ratio() >= 0.7
 
 
+def is_name_suffix(w: nlp.Word) -> bool:
+    """君 in デンジ君 is a title, not "you"."""
+    return w.text in ("君", "くん", "ちゃん", "さん", "様", "さま") and bool(w.tokens) and w.tokens[0].pos2 == "接尾"
+
+
 def _skeleton(romaji: str) -> str:
     """Consonant skeleton for comparing katakana loanwords with English (デビルハンター ~ devil hunter)."""
     r = romaji.lower()
@@ -233,7 +238,7 @@ def align(words: list[nlp.Word], english: str, dictionary, reserved: dict[str, s
         functional = [k for k in tok_keys if FUNCTION.get(k)]
         if not w.is_content and not functional:
             continue
-        if w.pos in ("感動詞",):
+        if w.pos in ("感動詞",) or is_name_suffix(w):
             continue
         spans: list[tuple[int, int]] = []
         if w.text in LEXICON or w.lemma in LEXICON:

@@ -255,3 +255,31 @@ def test_sound_captions_are_not_speech():
         assert not subs.is_wordless(t), t
     shown = subs.speech_only([subs.Cue(0, 1000, "（足音）"), subs.Cue(2000, 3000, "（デンジ）仕事行くか")])
     assert [c.text for c in shown] == ["仕事行くか"]
+
+
+def test_builds_survive_moving_the_video(tmp_path, monkeypatch):
+    import hashlib
+    import json
+
+    from kotokasane import pipeline
+
+    monkeypatch.setenv("KOTOKASANE_HOME", str(tmp_path / "home"))
+    a, b = tmp_path / "old" / "ep.mkv", tmp_path / "new" / "ep.mkv"
+    a.parent.mkdir(), b.parent.mkdir()
+    a.write_bytes(b"x" * 50)
+    r = pipeline.BuildResult()
+    r.video, r.tracks = str(a), {"ja": Track([Cue(0, 1, "犬")], "ja")}
+    pipeline.save_cache(r)
+    # what 0.3.5 and earlier saved: the same build under a key that included the folder
+    new = tmp_path / "home" / "cache" / "tracks" / f"{pipeline.video_key(a)}.json"
+    st = a.stat()
+    old = new.with_name(hashlib.sha1(f"{a.resolve()}|{st.st_size}|{int(st.st_mtime)}".encode()).hexdigest()[:16] + ".json")
+    new.rename(old)
+    a.rename(b)
+    hit = pipeline.cached(str(b))
+    assert hit and hit.video == str(b) and hit.tracks["ja"].cues[0].text == "犬"
+    c = tmp_path / "other" / "ep.mkv"  # same name, different file: not adopted
+    c.parent.mkdir()
+    c.write_bytes(b"y" * 51)
+    assert pipeline.cached(str(c)) is None
+    assert json.loads(old.read_text("utf-8"))["video"] == str(a)  # the old entry is left alone

@@ -13,13 +13,13 @@ from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QObject, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QCursor, QFont, QFontMetricsF, QKeySequence, QLinearGradient, QPainter, QPainterPath, QPen, QShortcut
 from PySide6.QtWidgets import (QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMenu, QPushButton,
                                QScrollArea, QSizePolicy, QSlider, QTabWidget, QTextBrowser, QToolButton, QTreeWidget,
                                QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from .. import align, grammar, media, nlp, scenes, subs
+from .. import align, grammar, media, neural, nlp, scenes, subs
 from .. import dictionary as dictmod
 from .. import kanji as kanjimod
 from ..config import Settings
@@ -87,6 +87,25 @@ class Clock:
 
 
 # ------------------------------------------------------------------------- subtitle panel
+
+
+class _AlignSignal(QObject):
+    ready = Signal()  # from the alignment thread: pairs for a line on screen have arrived
+
+
+_align_signal = None
+
+
+def shared_aligner(view: "SubtitleView"):
+    """The word-alignment model (None if not installed), repainting `view` when it has worked out a line."""
+    global _align_signal
+    a = neural.shared()
+    if a is not None:
+        if _align_signal is None:
+            _align_signal = _AlignSignal()
+            a.ready = _align_signal.ready.emit
+        _align_signal.ready.connect(view.update)
+    return a
 
 
 class SubtitleView(QWidget):
@@ -217,7 +236,7 @@ class SubtitleView(QWidget):
         parts = pl.opt("pos_colors")
         self.en_hover = []  # English spans of the hovered Japanese word
         if (pl.opt("match") or parts) and native and words:
-            for pr in align.align(words, native, dictmod.shared(), reserved=gate_colors):
+            for pr in self._pairs(words, native, gate_colors):
                 w = words[pr.jp_index]
                 # Parts mode: the English takes the colour its Japanese word is drawn in
                 color = POS_COLORS[pos_kind(w.tokens[0])] if parts and w.tokens else pr.color
@@ -292,6 +311,15 @@ class SubtitleView(QWidget):
                 p.setFont(font(Fonts.ui, 12))
                 p.drawText(r, Qt.AlignmentFlag.AlignCenter, "English: hover here or press E")
         p.end()
+
+    def _pairs(self, words, native, gate_colors):
+        """Japanese-English word pairs: by meaning when the alignment model has the line, else by dictionary."""
+        aligner = getattr(self.player, "aligner", None)
+        if aligner is not None:
+            found = aligner.get([line for cue in self.tl for line in cue.text.split("\n")], native)
+            if found is not None:
+                return [replace(p, color=gate_colors.get(words[p.jp_index].lemma, p.color)) for p in found]
+        return align.align(words, native, dictmod.shared(), reserved=gate_colors)
 
     def _badge(self, p, right, cy, text):
         f = font(Fonts.ui, 10, QFont.Weight.Bold)
@@ -596,6 +624,7 @@ class StudyLine(QWidget):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         self.view = SubtitleView(self)
+        self.aligner = shared_aligner(self.view)
         lay.addWidget(self.view)
         self.view.hovered.connect(self._hover)
 
@@ -1214,6 +1243,7 @@ class PlayerPage(QWidget):
         left.addWidget(self.video_frame, 1)
 
         self.subs = SubtitleView(self)
+        self.aligner = shared_aligner(self.subs)
         self.subs.hovered.connect(self._hover_word)
         self.subs.unhovered.connect(self._unhover_word)
         self.subs.clicked.connect(self._click_word)
@@ -1509,6 +1539,7 @@ class PlayerPage(QWidget):
         self.scene_vocab = {}
         self._fill_transcript()
         self._update_info()
+        self._prepare_alignment(start_ms)
         self.placeholder.hide()
         if self.mp is not None:
             m = self.vlc.media_new(video)
@@ -1521,6 +1552,22 @@ class PlayerPage(QWidget):
             self.mp.play()
             QTimer.singleShot(400, lambda: self._after_start(start_ms))
         threading.Thread(target=self._find_cuts, args=(video,), daemon=True).start()
+
+    def _prepare_alignment(self, start_ms):
+        """Queue every Japanese/English combination the episode will show, from the start position on."""
+        if self.aligner is None:
+            return
+        lines, seen = [], set()
+        cues = self.tl_cues + self.nl_cues
+        for t in sorted({c.start for c in cues} | {c.end for c in cues}):
+            tl = [c for c in self._cue_at(self.tl_cues, self.tl_starts, t, 0) if c.kind != "sign"]
+            nl = [c for c in self._cue_at(self.nl_cues, self.nl_starts, t, 0) if c.kind != "sign"]
+            jp = [line for c in tl for line in c.text.split("\n")]
+            en = " ".join(c.text.replace("\n", " ") for c in nl)
+            if jp and en and (tuple(jp), en) not in seen:
+                seen.add((tuple(jp), en))
+                lines.append((t, (jp, en)))
+        self.aligner.prepare([x for t, x in lines if t >= start_ms - 5000] + [x for t, x in lines if t < start_ms - 5000])
 
     def _after_start(self, start_ms):
         if self.mp is None:

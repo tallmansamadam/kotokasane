@@ -179,6 +179,18 @@ def cmd_play(args):
     gui_main(args.video, start_ms=int(args.time * 1000) if args.time else 0, tab="player")
 
 
+def cmd_align_model(args):
+    from . import neural
+
+    neural.download()
+
+
+def cmd_align_worker(args):
+    from . import neural
+
+    neural.worker()
+
+
 def cmd_install_shortcuts(args):
     from .install import install_shortcuts
 
@@ -333,6 +345,11 @@ def main(argv=None):
     pl.add_argument("video")
     pl.add_argument("--time", type=float, help="start position in seconds")
     pl.set_defaults(fn=cmd_play)
+
+    am = sub.add_parser("align-model", help="install the word-alignment model (better colour matching, 1.1 GB download)")
+    am.set_defaults(fn=cmd_align_model)
+    aw = sub.add_parser("align-worker")  # started by the app
+    aw.set_defaults(fn=cmd_align_worker)
 
     isc = sub.add_parser("install-shortcuts", help="desktop and Start menu shortcuts (Windows)")
     isc.set_defaults(fn=cmd_install_shortcuts)
