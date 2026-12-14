@@ -1,0 +1,93 @@
+name: Build and release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows
+            os: windows-latest
+            sep: ";"
+            mode: --onefile
+          - name: macos
+            os: macos-latest
+            sep: ":"
+            mode: --onedir
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install . pyinstaller
+
+      - name: Write launcher
+        run: |
+          printf 'from kotokasane.cli import main\n\nif __name__ == "__main__":\n    main()\n' > launcher.py
+
+      - name: Build app
+        run: |
+          pyinstaller --noconfirm --clean --windowed ${{ matrix.mode }} --name Kotokasane \
+            --collect-all kotokasane --collect-all janome --collect-all tkinterdnd2 \
+            --add-data "browser${{ matrix.sep }}browser" \
+            --add-data "jellyfin${{ matrix.sep }}jellyfin" \
+            launcher.py
+
+      - name: Package (Windows .exe)
+        if: matrix.name == 'windows'
+        run: |
+          mkdir -p out
+          cp dist/Kotokasane.exe "out/Kotokasane-${{ github.ref_name }}-windows.exe"
+
+      - name: Package (macOS .dmg)
+        if: matrix.name == 'macos'
+        run: |
+          mkdir -p out
+          hdiutil create -volname Kotokasane -srcfolder dist/Kotokasane.app -ov -format UDZO "out/Kotokasane-${{ github.ref_name }}-macos.dmg"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kotokasane-${{ matrix.name }}
+          path: out/*
+
+  release:
+    name: Publish release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: out/*
+          generate_release_notes: true
+          body: |
+            ## Downloads
+            - **Windows:** `Kotokasane-*-windows.exe` (single file, no install)
+            - **macOS:** `Kotokasane-*-macos.dmg` (Apple Silicon). The app is unsigned: right-click it and choose Open the first time.
+
+            ## Requirements
+            - [VLC](https://www.videolan.org/vlc/) must be installed (same architecture as the app) for the study player.
+            - Optional extras (Whisper speech recognition, Claude translation) are not bundled; use the Python install from the README for those.
