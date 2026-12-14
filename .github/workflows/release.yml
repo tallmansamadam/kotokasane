@@ -4,9 +4,17 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to build and attach files to (e.g. v0.6.1)"
+        required: true
+        type: string
 
 permissions:
   contents: write
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
   build:
@@ -29,6 +37,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       - uses: actions/setup-python@v5
         with:
@@ -51,17 +61,54 @@ jobs:
             --add-data "jellyfin${{ matrix.sep }}jellyfin" \
             launcher.py
 
+      - name: Install VLC (needed by the player)
+        continue-on-error: true
+        run: |
+          if [ "${{ matrix.name }}" = "windows" ]; then
+            choco install vlc -y --no-progress
+          else
+            brew install --cask vlc
+          fi
+
+      - name: Smoke test (Windows)
+        if: matrix.name == 'windows'
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath dist/Kotokasane.exe -PassThru
+          Start-Sleep -Seconds 25
+          if ($p.HasExited) {
+            Write-Error "Kotokasane.exe exited within 25 seconds (exit code $($p.ExitCode))"
+            exit 1
+          }
+          Write-Host "Still running after 25 seconds - OK"
+          Stop-Process -Id $p.Id -Force
+
+      - name: Smoke test (macOS)
+        if: matrix.name == 'macos'
+        run: |
+          dist/Kotokasane.app/Contents/MacOS/Kotokasane &
+          pid=$!
+          sleep 25
+          if kill -0 "$pid" 2>/dev/null; then
+            echo "Still running after 25 seconds - OK"
+            kill "$pid"
+          else
+            wait "$pid" && code=0 || code=$?
+            echo "Kotokasane exited within 25 seconds (exit code $code)"
+            exit 1
+          fi
+
       - name: Package (Windows .exe)
         if: matrix.name == 'windows'
         run: |
           mkdir -p out
-          cp dist/Kotokasane.exe "out/Kotokasane-${{ github.ref_name }}-windows.exe"
+          cp dist/Kotokasane.exe "out/Kotokasane-$TAG-windows.exe"
 
       - name: Package (macOS .dmg)
         if: matrix.name == 'macos'
         run: |
           mkdir -p out
-          hdiutil create -volname Kotokasane -srcfolder dist/Kotokasane.app -ov -format UDZO "out/Kotokasane-${{ github.ref_name }}-macos.dmg"
+          hdiutil create -volname Kotokasane -srcfolder dist/Kotokasane.app -ov -format UDZO "out/Kotokasane-$TAG-macos.dmg"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -71,7 +118,7 @@ jobs:
   release:
     name: Publish release
     needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -81,6 +128,7 @@ jobs:
 
       - uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
           files: out/*
           generate_release_notes: true
           body: |
