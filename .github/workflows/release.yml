@@ -29,7 +29,7 @@ jobs:
             sep: ";"
             mode: --onefile
           - name: macos
-            os: macos-latest
+            os: macos-15-intel
             sep: ":"
             mode: --onedir
     defaults:
@@ -134,8 +134,8 @@ jobs:
           body: |
             ## Downloads
             - **Windows:** `Kotokasane-*-windows.exe` (single file, no install)
-            - **macOS:** `Kotokasane-*-macos.dmg` (Apple Silicon). The app is unsigned: right-click it and choose Open the first time.
+            - **macOS:** `Kotokasane-*-macos.dmg` (Intel build; runs on Apple Silicon through Rosetta). The app is unsigned: right-click it and choose Open the first time.
 
             ## Requirements
-            - [VLC](https://www.videolan.org/vlc/) must be installed (same architecture as the app) for the study player.
+            - [VLC](https://www.videolan.org/vlc/) must be installed for the study player.
             - Optional extras (Whisper speech recognition, Claude translation) are not bundled; use the Python install from the README for those.
